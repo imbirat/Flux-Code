@@ -13,7 +13,6 @@ A local-first AI coding agent for Windows. Native desktop app built with **Tauri
 - **Permissions** — *Ask for Permissions* mode gates every mutating tool behind an approval card (with *Allow for session*), *Full Access* lets the agent work freely. Truly risky commands always ask, even in Full Access.
 - **Questions** — the agent can ask structured questions (choice / multi / yes-no / text) rendered as interactive cards.
 - **Workspaces** — a default workspace is created at `Documents\Flux Projects` on first run; change it or add extra folders to the access scope at any time.
-- **Right panel** — Preview (live dev-server iframe), Browser (embedded web view), To-do, and Files (workspace tree with file viewer).
 - **Persistence** — chats, messages, to-dos and settings in local SQLite; API keys in **Windows Credential Manager** (never in plaintext).
 - **Themes** — dark / light / system, five accent colors, reduced-motion option.
 
