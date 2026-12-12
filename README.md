@@ -15,7 +15,6 @@ A local-first AI coding agent for Windows. Native desktop app built with **Tauri
 - **Workspaces** — a default workspace is created at `Documents\Flux Projects` on first run; change it or add extra folders to the access scope at any time.
 - **Right panel** — Preview (live dev-server iframe), Browser (embedded web view), To-do, and Files (workspace tree with file viewer).
 - **Persistence** — chats, messages, to-dos and settings in local SQLite; API keys in **Windows Credential Manager** (never in plaintext).
-- **i18n** — English (US), Português (Brasil), Español.
 - **Themes** — dark / light / system, five accent colors, reduced-motion option.
 
 ## Build from source
