@@ -1,6 +1,15 @@
-node_modules
-dist
-src-tauri/target
-src-tauri/gen
-*.local
-.DS_Store
+# Build output
+node_modules/
+dist/
+src-tauri/target/
+*.log
+
+# Local secrets and signing material
+.secrets/
+app-keys.txt
+
+# Editor and OS noise
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

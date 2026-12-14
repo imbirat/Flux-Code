@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "updated": "2026-12-13",
+  "rules": [
+    { "provider": "openai", "pattern": "(?i)^gpt-5", "context": 400000, "vision": true, "tools": true, "effort": ["minimal", "low", "medium", "high"] },
+    { "provider": "openai", "pattern": "(?i)^gpt-4\\.1", "context": 1000000, "vision": true, "tools": true, "effort": [] },
+    { "provider": "openai", "pattern": "(?i)^gpt-4o", "context": 128000, "vision": true, "tools": true, "effort": [] },
+    { "provider": "openai", "pattern": "(?i)^o[134]", "context": 200000, "vision": true, "tools": true, "effort": ["low", "medium", "high"] },
+    { "provider": "anthropic", "pattern": "(?i)^claude-(opus|sonnet|haiku)-4", "context": 200000, "vision": true, "tools": true, "effort": ["low", "medium", "high"] },
+    { "provider": "anthropic", "pattern": "(?i)^claude-3[-.]7", "context": 200000, "vision": true, "tools": true, "effort": ["low", "medium", "high"] },
+    { "provider": "anthropic", "pattern": "(?i)^claude-", "context": 200000, "vision": true, "tools": true, "effort": [] },
+    { "provider": "google", "pattern": "(?i)^gemini-3", "context": 1000000, "vision": true, "tools": true, "effort": ["low", "medium", "high"] },
+    { "provider": "google", "pattern": "(?i)^gemini-2\\.5", "context": 1048576, "vision": true, "tools": true, "effort": ["low", "medium", "high"] },
+    { "provider": "google", "pattern": "(?i)^gemini-2\\.0", "context": 1048576, "vision": true, "tools": true, "effort": [] },
+    { "provider": "google", "pattern": "(?i)^gemini-1\\.5", "context": 2097152, "vision": true, "tools": true, "effort": [] },
+    { "provider": "groq", "pattern": "(?i)llama-4", "context": 131072, "vision": true, "tools": true, "effort": [] },
+    { "provider": "groq", "pattern": "(?i)(gpt-oss|deepseek-r1|qwen3|kimi-k2)", "context": 131072, "vision": false, "tools": true, "effort": ["low", "medium", "high"] },
+    { "provider": "groq", "pattern": "(?i)llama-3\\.3", "context": 128000, "vision": false, "tools": true, "effort": [] },
+    { "provider": "groq", "pattern": "(?i)llama-3\\.1", "context": 131072, "vision": false, "tools": true, "effort": [] },
+    { "provider": "nvidia", "pattern": "(?i)(deepseek-r1|reason|thinking)", "context": 131072, "vision": false, "tools": true, "effort": ["low", "medium", "high"] },
+    { "provider": "nvidia", "pattern": "(?i)llama", "context": 131072, "vision": false, "tools": true, "effort": [] }
+  ],
+  "provider_defaults": {
+    "openai": { "context": 128000, "vision": false, "tools": true, "effort": [] },
+    "anthropic": { "context": 200000, "vision": true, "tools": true, "effort": [] },
+    "google": { "context": 1048576, "vision": true, "tools": true, "effort": [] },
+    "groq": { "context": 131072, "vision": false, "tools": true, "effort": [] },
+    "openrouter": { "context": 128000, "vision": false, "tools": true, "effort": [] },
+    "nvidia": { "context": 131072, "vision": false, "tools": true, "effort": [] },
+    "custom": { "context": 128000, "vision": false, "tools": true, "effort": [] }
+  }
+}

@@ -1,80 +1,99 @@
-use tauri::Manager;
+pub mod agent;
+pub mod appinfo;
+pub mod browser;
+pub mod commands;
+pub mod db;
+pub mod error;
+pub mod export;
+pub mod paths;
+pub mod providers;
+pub mod state;
+pub mod types;
 
-mod agent;
-mod commands;
-mod creds;
-mod db;
-mod fsops;
-mod llm;
-mod permissions;
-mod providers;
-mod terminal;
-mod tools;
+use state::AppState;
+use std::sync::Arc;
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![
-            // chats + messages
-            commands::list_chats,
-            commands::create_chat,
-            commands::rename_chat,
-            commands::delete_chat,
-            commands::update_chat,
-            commands::get_messages,
-            commands::send_message,
-            commands::cancel_chat,
-            // projects
-            commands::project_list,
-            commands::project_add,
-            commands::project_rename,
-            commands::project_remove,
-            // permissions + questions
-            commands::respond_permission,
-            commands::respond_questions,
-            // todos
-            commands::get_todos,
-            commands::set_todos,
-            // settings
-            commands::get_settings,
-            commands::set_settings,
-            commands::get_default_workspace,
-            // providers
-            commands::provider_status,
-            commands::provider_set_key,
-            commands::provider_remove_key,
-            commands::provider_test,
-            commands::provider_list_models,
-            commands::provider_get_config,
-            commands::provider_set_config,
-            commands::custom_provider_save,
-            commands::custom_provider_delete,
-            commands::model_capabilities,
-            // workspace + files
-            commands::list_dir_tree,
-            commands::read_text_file,
-            commands::read_file_base64,
-            commands::open_external,
-            // processes
-            commands::list_processes,
-            commands::stop_process,
-        ])
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
-            let handle = app.handle().clone();
-            db::init(&handle)?;
-            // One-time migration of the legacy single "custom" provider row.
-            if let Err(e) = db::migrate_legacy_custom(&handle) {
-                eprintln!("custom provider migration failed: {e}");
+            tracing_subscriber::fmt()
+                .with_env_filter(
+                    tracing_subscriber::EnvFilter::try_from_default_env()
+                        .unwrap_or_else(|_| "flux_code_lib=info,tauri=warn".into()),
+                )
+                .init();
+            let paths = paths::AppPaths::init(app.handle())?;
+            let conn = db::open(&paths.db_path)?;
+            let _ = db::mark_stale_sessions(&conn);
+            let state = Arc::new(AppState::new(paths, conn));
+            app.manage(state);
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_focus();
             }
-            app.manage(agent::Agents::default());
-            app.manage(agent::Pending::default());
-            app.manage(agent::SessionAllow::default());
-            app.manage(terminal::Procs(Default::default()));
-            agent::ensure_default_workspace();
             Ok(())
         })
+        .invoke_handler(tauri::generate_handler![
+            commands::bootstrap,
+            commands::get_app_info,
+            commands::save_settings,
+            commands::get_settings,
+            commands::list_chats,
+            commands::create_chat,
+            commands::get_chat,
+            commands::rename_chat,
+            commands::delete_chat,
+            commands::delete_all_chats,
+            commands::set_chat_folder,
+            commands::set_chat_options,
+            commands::send_message,
+            commands::stop_turn,
+            commands::permission_reply,
+            commands::ask_reply,
+            commands::approve_plan,
+            commands::compact_chat,
+            commands::get_change_diff,
+            commands::restore_turn,
+            commands::accept_change,
+            commands::reject_change,
+            commands::terminal_start,
+            commands::terminal_list,
+            commands::terminal_output,
+            commands::terminal_stop,
+            commands::terminal_clear,
+            commands::list_providers,
+            commands::all_models,
+            commands::connect_provider,
+            commands::refresh_provider_models,
+            commands::disconnect_provider,
+            commands::add_custom_provider,
+            commands::update_custom_provider,
+            commands::remove_custom_provider,
+            commands::set_enabled_models,
+            commands::add_manual_model,
+            commands::set_effort_override,
+            commands::search_files,
+            commands::read_flux_md,
+            commands::write_flux_md,
+            commands::export_chat,
+            commands::open_path,
+            commands::reveal_path,
+            commands::browser_show,
+            commands::browser_set_bounds,
+            commands::browser_hide,
+            commands::browser_navigate,
+            commands::browser_reload,
+            commands::browser_history,
+            commands::browser_state,
+            commands::default_folder,
+            commands::path_exists,
+            commands::save_text_file,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Flux Code");
 }

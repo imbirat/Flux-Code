@@ -1,42 +1,87 @@
 {
-  "$schema": "https://schema.tauri.app/config/2",
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Flux Code",
   "mainBinaryName": "Flux",
-  "version": "1.2.3",
-  "identifier": "com.fluxcode.desktop",
+  "version": "0.1.0",
+  "identifier": "com.flux.code",
   "build": {
-    "frontendDist": "../dist",
-    "devUrl": "http://localhost:5173",
-    "beforeDevCommand": "npm.cmd run dev",
-    "beforeBuildCommand": "npm.cmd run build"
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
   },
   "app": {
     "windows": [
       {
-        "title": "Flux Code",
         "label": "main",
-        "width": 1320,
-        "height": 860,
-        "minWidth": 1000,
-        "minHeight": 660,
+        "title": "Flux Code",
+        "width": 1440,
+        "height": 920,
+        "minWidth": 980,
+        "minHeight": 640,
         "center": true,
+        "resizable": true,
+        "fullscreen": false,
+        "decorations": true,
+        "backgroundColor": "#050505",
         "theme": "Dark",
-        "decorations": false
+        "dragDropEnabled": false
       }
     ],
     "security": {
-      "csp": "default-src 'self' ipc: http://ipc.localhost; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http://localhost:* http://127.0.0.1:*; media-src 'self' data:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; frame-src https: http:"
+      "csp": "default-src 'self'; img-src 'self' data: blob: https: http:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; script-src 'self'; object-src 'none'; frame-src 'none'"
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["nsis", "msi"],
-    "icon": ["icons/icon.ico", "icons/icon.png", "icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png"],
+    "targets": [
+      "nsis"
+    ],
+    "createUpdaterArtifacts": true,
+    "publisher": "Flux",
+    "copyright": "© 2026 Flux",
+    "category": "DeveloperTool",
+    "shortDescription": "A desktop coding agent with bring-your-own providers.",
+    "longDescription": "Flux Code is a desktop coding agent for Windows. Chat with a model that can read, write and run code in your own folders, with permissions, checkpoints, a browser preview and a terminal.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": [
+      "resources/*"
+    ],
     "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "minimumWebview2Version": "110.0.1531.0",
       "nsis": {
-        "installMode": "both",
-        "languages": ["English"],
-        "displayLanguageSelector": false
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "installer/header.bmp",
+        "sidebarImage": "installer/sidebar.bmp",
+        "installerHooks": "installer/hooks.nsh",
+        "template": "installer/installer.nsi",
+        "languages": [
+          "English"
+        ],
+        "startMenuFolder": "Flux"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/OWNER/REPO/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEVDNzZDNDQ0QUIwM0YxMkIKUldRcjhRT3JSTVIyN0tIWGRIeFZLR2pjYVRFcHZKQ0kvcmNkY1lwdmhzQURGV0F4M3kxYUZRbkcK",
+      "windows": {
+        "installMode": "passive"
       }
     }
   }

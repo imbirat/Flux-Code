@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Flux Browser</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+      }
+      body {
+        margin: 0;
+        display: grid;
+        place-items: center;
+        background: #000000;
+        color: #696966;
+        padding: 28px;
+      }
+      .empty {
+        max-width: 270px;
+        text-align: center;
+      }
+      .mark {
+        width: 34px;
+        height: 34px;
+        margin: 0 auto 14px;
+        color: #969691;
+      }
+      h1 {
+        margin: 0 0 5px;
+        color: #c8c8c4;
+        font-size: 13px;
+        font-weight: 520;
+        letter-spacing: -0.01em;
+      }
+      p {
+        margin: 0;
+        font-size: 12px;
+        line-height: 1.55;
+      }
+      kbd {
+        display: inline-block;
+        padding: 1px 5px;
+        border: 1px solid #2c2c31;
+        border-radius: 4px;
+        background: #121214;
+        color: #969691;
+        font-family: "Cascadia Code", Consolas, monospace;
+        font-size: 10.5px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="empty">
+      <svg class="mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M9.2 3.4H4.4A1 1 0 0 0 3.4 4.4v4.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+        <path d="M14.8 20.6h4.8a1 1 0 0 0 1-1v-4.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+        <path d="M4.2 16.4 19.8 7.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+        <path d="M4.2 7.6 8.6 10.1" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" opacity="0.42" />
+        <path d="m15.4 13.9 4.4 2.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" opacity="0.42" />
+      </svg>
+      <h1>Preview your work</h1>
+      <p>
+        Enter a URL in the address bar above, or ask Flux to start a dev server.
+        Local addresses open here automatically. Press <kbd>Enter</kbd> to load.
+      </p>
+    </div>
+  </body>
+</html>

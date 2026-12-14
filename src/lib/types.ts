@@ -1,183 +1,379 @@
-export type Role = "user" | "assistant" | "tool";
+export type Theme = "system" | "dark" | "light";
+export type Accent = "default" | "blue" | "purple" | "red" | "white";
+export type Language = "default" | "en-US" | "pt-BR" | "es-ES";
+export type PermissionMode = "ask" | "full";
+export type PanelTab = "todo" | "browser" | "changes" | "terminal";
 
-export interface ToolCallInfo {
+export interface AppSettings {
+  theme: Theme;
+  accent: Accent;
+  language: Language;
+  sidebarCollapsed: boolean;
+  rightPanelOpen: boolean;
+  rightPanelTab: PanelTab;
+  permissionMode: PermissionMode;
+  planMode: boolean;
+  autoUpdate: boolean;
+  effortByModel: Record<string, string>;
+  enabledModels: Record<string, string[]>;
+  modelEffortOverrides: Record<string, boolean>;
+  recentFolders: string[];
+  lastBrowserUrl: string | null;
+  lastChatId: string | null;
+}
+
+export interface ProviderInfo {
   id: string;
   name: string;
-  args: string;
+  kind: string;
+  baseUrl: string | null;
+  keyUrl: string | null;
+  connected: boolean;
+  modelCount: number;
 }
 
-export interface DiffRow {
-  type: "add" | "del" | "same";
-  text: string;
-  oldNo?: number;
-  newNo?: number;
-}
-
-export interface QuestionDef {
+export interface ModelInfo {
   id: string;
-  type: "choice" | "multi" | "text" | "yesno";
-  question: string;
-  options?: string[];
-  optional?: boolean;
+  name: string;
+  providerId: string;
+  providerName: string;
+  contextWindow: number | null;
+  supportsEffort: boolean;
+  effortLevels: string[];
+  supportsVision: boolean;
+  supportsTools: boolean;
 }
 
-export interface MessageMeta {
-  toolCalls?: ToolCallInfo[];
-  toolCallId?: string;
-  toolName?: string;
-  state?: string;
-  thinking?: string;
-  rawBlocks?: unknown;
-  images?: { name: string; mime: string; data: string }[];
-  attachments?: Attachment[];
-  card?: { questions: QuestionDef[]; answers?: Record<string, string | string[]> };
-  diff?: DiffRow[];
-  command?: string;
-  cwd?: string;
-  exitCode?: number | null;
-  timedOut?: boolean;
-  output?: string;
-  processId?: number;
-  path?: string;
-  newPath?: string;
-  bytes?: number;
-  truncated?: boolean;
-  [key: string]: unknown;
-}
-
-export interface ChatMessage {
-  id: string;
-  chatId: string;
-  role: Role;
-  content: string;
-  meta: MessageMeta;
-  createdAt: number;
-}
-
-export interface TodoItem {
-  id: string;
-  content: string;
-  status: "pending" | "in_progress" | "completed";
-  sort: number;
+export interface Usage {
+  inputTokens: number;
+  outputTokens: number;
+  contextWindow: number | null;
 }
 
 export interface ChatSummary {
   id: string;
   title: string;
-  workspace: string;
-  provider: string;
-  model: string;
-  effort: string;
-  permissionMode: string;
+  folder: string | null;
+  provider: string | null;
+  model: string | null;
+  effort: string | null;
+  planMode: boolean;
   createdAt: number;
   updatedAt: number;
-  projectId?: string | null;
 }
 
-export interface ProjectInfo {
+export interface TodoItem {
   id: string;
-  name: string;
+  content: string;
+  status: string;
+}
+
+export interface ChangeEntry {
+  id: string;
   path: string;
-  sort: number;
+  relativePath: string;
+  additions: number;
+  deletions: number;
+  status: string;
+  turnId: string;
   createdAt: number;
+  kind: string;
 }
 
-export interface Attachment {
-  kind: "file" | "folder" | "image";
-  path: string;
-  name: string;
-  mime?: string;
-  data?: string;
-}
+export type Block =
+  | { type: "text"; text: string }
+  | { type: "reasoning"; text: string; durationMs?: number }
+  | { type: "plan"; text: string }
+  | {
+      type: "tool";
+      id: string;
+      name: string;
+      args: unknown;
+      status: string;
+      result: string | null;
+      error: string | null;
+      diff: string | null;
+      additions: number;
+      deletions: number;
+      durationMs: number;
+      meta?: unknown;
+    }
+  | { type: "error"; code?: string; message: string; detail?: string | null }
+  | { type: "stopped" }
+  | {
+      type: "attachment";
+      path: string;
+      name: string;
+      kind: string;
+      size: number;
+    }
+  | { type: "summary"; text: string };
 
-export type ProviderStatus =
-  | "not_configured"
-  | "untested"
-  | "testing"
-  | "connected"
-  | "failed";
-
-export interface ProviderConfig {
-  enabledModels?: string[];
-  defaultModel?: string | null;
-  baseUrl?: string;
-  format?: string;
-  headers?: Record<string, string>;
-  modelsPath?: string;
-  manualModels?: string[];
-  [key: string]: unknown;
-}
-
-export interface ProviderInfo {
+export interface StoredMessage {
   id: string;
-  label: string;
-  format: string;
-  baseUrl: string;
-  helpUrl: string;
-  custom: boolean;
-  status: ProviderStatus;
-  message: string;
-  config: ProviderConfig;
+  role: "user" | "assistant" | "system";
+  blocks: Block[];
+  createdAt: number;
+  turnId: string | null;
+  meta: Record<string, unknown>;
 }
 
-export interface Settings {
-  theme: "system" | "dark" | "light";
-  accent: "flux" | "blue" | "purple" | "red" | "white";
-  language: string;
-  reducedMotion: boolean;
-  workspace: string;
-  extraFolders: string[];
-  defaultPermissionMode: string;
-  effortPrefs: Record<string, string>;
-  lastProvider: string;
-  lastModel: string;
-  lastProjectId?: string;
+export interface ChatDetail {
+  id: string;
+  title: string;
+  folder: string | null;
+  provider: string | null;
+  model: string | null;
+  effort: string | null;
+  planMode: boolean;
+  createdAt: number;
+  updatedAt: number;
+  messages: StoredMessage[];
+  todos: TodoItem[];
+  changes: ChangeEntry[];
+  lastUsage: Usage | null;
+  fluxMdLoaded: boolean;
+}
+
+export interface AppInfo {
+  version: string;
+  commit: string;
+  buildDate: string;
+  os: string;
+  webview: string;
+  sourceUrl: string;
+  updatesUrl: string | null;
+}
+
+export interface Bootstrap {
+  settings: AppSettings;
+  chats: ChatSummary[];
+  providers: ProviderInfo[];
+  models: ModelInfo[];
+  app: AppInfo;
+  defaultFolder: string;
+  documentsProject: string;
+  appData: string;
+  promptPath: string;
+  fluxMdLoaded: boolean;
+}
+
+export interface ToolView {
+  id: string;
+  name: string;
+  args: unknown;
+  diff: string | null;
+  additions: number | null;
+  deletions: number | null;
 }
 
 export interface PermissionRequest {
-  id: string;
-  chatId: string;
+  requestId: string;
   tool: string;
   summary: string;
-  detail: { kind: string; command?: string; cwd?: string; path?: string; newPath?: string };
+  detail: string | null;
+  command: string | null;
+  path: string | null;
+  diff: string | null;
+  catastrophic: boolean;
 }
 
-export interface QuestionRequest {
+export interface AskOption {
+  label: string;
+  description: string | null;
+}
+
+export interface AskQuestion {
   id: string;
-  chatId: string;
-  questions: QuestionDef[];
+  question: string;
+  header: string;
+  options: AskOption[];
+  multiple: boolean;
 }
 
-export interface ToolLive {
-  state: string;
-  name?: string;
-  args?: Record<string, unknown>;
-  result?: string;
-  meta?: MessageMeta;
+export interface AskRequest {
+  requestId: string;
+  questions: AskQuestion[];
 }
 
-export interface ProcessInfo {
-  id: number;
-  chatId: string;
-  name: string;
-  command: string;
-  startedAt: number;
-  /** -1 while running, otherwise the exit code. */
-  exited: number;
-  running: boolean;
-  state: "running" | "stopping" | "exited";
-  recentOutput: string[];
-}
-
-export interface ChatCaps {
-  supports: boolean;
+export interface AskAnswer {
+  questionId: string;
   values: string[];
-  default: string;
+  other: string | null;
 }
 
-export interface TreeNode {
-  name: string;
+export interface AttachmentMeta {
   path: string;
-  kind: "dir" | "file";
-  depth: number;
+  name: string;
+  kind: string;
+  size: number;
+}
+
+export type PermissionDecision = "allowOnce" | "allowChat" | "deny";
+
+export type AgentEvent =
+  | { type: "turnStart"; turnId: string }
+  | { type: "status"; kind: string; tool: string | null; detail: string | null }
+  | { type: "textDelta"; text: string }
+  | { type: "reasoningDelta"; text: string }
+  | { type: "reasoningDone"; durationMs: number }
+  | { type: "toolStart"; tool: ToolView }
+  | {
+      type: "toolEnd";
+      id: string;
+      ok: boolean;
+      result: string | null;
+      error: string | null;
+      diff: string | null;
+      additions: number | null;
+      deletions: number | null;
+      durationMs: number;
+    }
+  | { type: "permission"; request: PermissionRequest }
+  | { type: "ask"; request: AskRequest }
+  | { type: "plan"; text: string }
+  | { type: "todo"; items: TodoItem[] }
+  | { type: "change"; change: ChangeEntry }
+  | {
+      type: "usage";
+      inputTokens: number;
+      outputTokens: number;
+      contextWindow: number | null;
+    }
+  | { type: "compacted"; summary: string; messagesRemoved: number }
+  | { type: "error"; code: string; message: string; detail: string | null }
+  | { type: "done"; turnId: string };
+
+export interface SendMessageRequest {
+  chatId: string;
+  text: string;
+  attachments: string[];
+  provider: string;
+  model: string;
+  effort: string;
+  permissionMode: PermissionMode;
+  planMode: boolean;
+  images: InlineImage[];
+}
+
+export interface InlineImage {
+  name: string;
+  mime: string;
+  data: string;
+}
+
+export interface TerminalSessionInfo {
+  id: string;
+  title: string;
+  command: string;
+  cwd: string;
+  status: string;
+  createdAt: number;
+  pid: number | null;
+}
+
+export interface FileItem {
+  path: string;
+  name: string;
+  size: number;
+  modified: number;
+}
+
+export interface FluxMdInfo {
+  path: string;
+  content: string;
+  exists: boolean;
+}
+
+export interface ChangeDiff {
+  diff: string;
+  kind: string;
+}
+
+export interface ChatExport {
+  markdown: string;
+  suggestedName: string;
+}
+
+export interface ConnectResult {
+  provider: ProviderInfo;
+  models: ModelInfo[];
+  selected: string[];
+}
+
+export interface CompactionResult {
+  summary: string;
+  messagesRemoved: number;
+}
+
+export interface RestoreResult {
+  restored: number;
+  skipped: string[];
+}
+
+export interface CommandOutputEvent {
+  sessionId: string;
+  chatId: string;
+  stream: string;
+  text: string;
+}
+
+export interface CommandExitEvent {
+  sessionId: string;
+  chatId: string;
+  code: number | null;
+  status: string;
+}
+
+export interface BrowserPageLoadEvent {
+  url: string;
+  event: "started" | "finished";
+}
+
+export interface FilesChangedEvent {
+  chatId: string;
+  path: string | null;
+}
+
+export interface BrowserBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface AppError {
+  code: string;
+  message: string;
+  detail?: string;
+}
+
+export interface UiDraft {
+  turnId: string | null;
+  startedAt: number;
+  blocks: Block[];
+  status: { kind: string; tool: string | null; detail: string | null } | null;
+  permission: PermissionRequest | null;
+  ask: AskRequest | null;
+  plan: string | null;
+  stopped: boolean;
+  usage: Usage | null;
+}
+
+export interface ChatTurnSession {
+  chatId: string;
+  sending: boolean;
+  failed: boolean;
+  pending: {
+    blocks: Block[];
+    createdAt: number;
+    turnId: string | null;
+  } | null;
+  draft: UiDraft;
+}
+
+export interface ModelChoice {
+  providerId: string;
+  modelId: string;
+  effort: string;
 }

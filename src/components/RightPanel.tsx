@@ -1,166 +1,632 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { motion } from "motion/react";
-import { Folder, Globe, ListTodo, Monitor, PanelRightClose, PanelRightOpen } from "lucide-react";
-import { useStore } from "../lib/store";
-import { EASE } from "../lib/motion";
-import { IconButton, Tip } from "./ui";
-import TodoPanel from "./TodoPanel";
-import PreviewPanel from "./PreviewPanel";
-import BrowserPanel from "./BrowserPanel";
-import FilesPanel from "./FilesPanel";
+import {
+  Check,
+  CircleStop,
+  Copy,
+  FileCode2,
+  FilePenLine,
+  FolderPlus,
+  Loader2,
+  Play,
+  SquareTerminal,
+  Trash2,
+  X,
+} from "lucide-react";
+import { api, onAppEvent, toCommandError } from "../lib/api";
+import { useI18n } from "../lib/i18n";
+import { useToast } from "../lib/toast";
+import type {
+  ChangeEntry,
+  PanelTab,
+  TerminalSessionInfo,
+  TodoItem,
+} from "../lib/types";
+import { cn, relativePath, truncate } from "../lib/utils";
+import { BrowserPanel, type BrowserNavigation } from "./BrowserPanel";
+import { DiffView } from "./Blocks";
+import { Button, IconButton } from "./ui";
 
-const TABS = [
-  { id: "preview", icon: Monitor, key: "preview.title" },
-  { id: "browser", icon: Globe, key: "browser.title" },
-  { id: "todo", icon: ListTodo, key: "todo.title" },
-  { id: "files", icon: Folder, key: "files.title" },
-] as const;
+const changeIcon = (kind: string, path: string) => {
+  if (kind === "directory") return <FolderPlus size={13} />;
+  if (path.endsWith("-deleted")) return <Trash2 size={13} />;
+  return <FilePenLine size={13} />;
+};
 
-export default function RightPanel() {
-  const t = useStore((s) => s.t);
-  const rightOpen = useStore((s) => s.rightOpen);
-  const rightTab = useStore((s) => s.rightTab);
-  const setRightTab = useStore((s) => s.setRightTab);
-  const setRightOpen = useStore((s) => s.setRightOpen);
-  const servers = useStore((s) => s.servers);
-  const todos = useStore((s) => (s.activeChatId ? s.todos[s.activeChatId] : undefined)) ?? [];
-  const [width, setWidth] = useState(380);
-  const dragging = useRef(false);
-
-  const onDown = useCallback(() => {
-    dragging.current = true;
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-  }, []);
-
-  useEffect(() => {
-    const onMove = (e: MouseEvent) => {
-      if (!dragging.current) return;
-      const w = window.innerWidth - e.clientX;
-      setWidth(Math.min(720, Math.max(280, w)));
-    };
-    const onUp = () => {
-      if (!dragging.current) return;
-      dragging.current = false;
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-    return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-  }, []);
-
-  const badgeFor = (id: string) =>
-    id === "todo" && todos.length > 0 ? todos.length : id === "preview" && servers.length > 0 ? servers.length : 0;
-
-  const railButton = ({ id, icon: Icon, key }: (typeof TABS)[number], showBadge: boolean) => {
-    const active = id === rightTab && rightOpen;
-    const badge = showBadge ? badgeFor(id) : 0;
-    return (
-      <Tip key={id} text={t(key)}>
-        <motion.button
-          whileTap={{ scale: 0.9 }}
-          onClick={() => setRightTab(id)}
-          className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
-            active ? "bg-hover text-ink" : "text-faint hover:bg-hover/60 hover:text-dim"
-          }`}
-        >
-          <Icon size={15} />
-          {badge > 0 && (
-            <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-accent px-1 font-mono text-[9px] leading-none text-bg">
-              {badge}
-            </span>
-          )}
-        </motion.button>
-      </Tip>
-    );
-  };
+export function RightPanel({
+  chatId,
+  folder,
+  tab,
+  onTabChange,
+  todos,
+  changes,
+  browserNavigation,
+  browserReloadToken,
+  initialBrowserUrl,
+  suspended,
+  onClose,
+  onChangeMutation,
+  onBrowserNavigationConsumed,
+}: {
+  chatId: string;
+  folder: string;
+  tab: PanelTab;
+  onTabChange: (tab: PanelTab) => void;
+  todos: TodoItem[];
+  changes: ChangeEntry[];
+  browserNavigation: BrowserNavigation | null;
+  browserReloadToken: number;
+  initialBrowserUrl: string | null;
+  suspended: boolean;
+  onClose: () => void;
+  onChangeMutation: () => void;
+  onBrowserNavigationConsumed: (token: number) => void;
+}) {
+  const { t } = useI18n();
+  const done = todos.filter((item) => item.status === "done").length;
 
   return (
-    <motion.aside
-      initial={false}
-      animate={{ width: rightOpen ? width : 44 }}
-      transition={dragging.current ? { duration: 0 } : { duration: 0.2, ease: EASE }}
-      className="relative flex flex-none flex-col overflow-hidden border-l border-line bg-panel"
-    >
-      {/* expanded content */}
-      <div
-        className={`absolute inset-0 flex flex-col transition-opacity duration-150 ${
-          rightOpen ? "opacity-100" : "pointer-events-none opacity-0"
-        }`}
-        aria-hidden={!rightOpen}
-      >
-        <div
-          onMouseDown={onDown}
-          className="absolute inset-y-0 left-0 z-10 w-1 cursor-col-resize transition-colors hover:bg-line2"
-        />
-        <div className="flex h-11 flex-none items-center gap-0.5 px-2">
-          {TABS.map((tab) => {
-            const active = tab.id === rightTab;
-            return (
-              <Tip key={tab.id} text={t(tab.key)}>
-                <motion.button
-                  whileTap={{ scale: 0.9 }}
-                  onClick={() => setRightTab(tab.id)}
-                  className={`relative flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
-                    active ? "bg-hover text-ink" : "text-faint hover:bg-hover/60 hover:text-dim"
-                  }`}
-                >
-                  <tab.icon size={14} />
-                  {active && (
-                    <motion.span
-                      layoutId="right-tab-active"
-                      className="absolute inset-x-1.5 -bottom-1 h-0.5 rounded-full bg-line2"
-                      transition={{ duration: 0.2, ease: EASE }}
-                    />
-                  )}
-                </motion.button>
-              </Tip>
-            );
-          })}
-          <span className="min-w-0 flex-1 truncate px-1 text-[11.5px] text-faint">
-            {t(TABS.find((x) => x.id === rightTab)?.key ?? "")}
-          </span>
-          <IconButton onClick={() => setRightOpen(false)} title={t("right.collapse")}>
-            <PanelRightClose size={15} />
-          </IconButton>
+    <aside className="right-panel">
+      <div className="panel-head">
+        <div className="panel-tabs" role="tablist">
+          {(["todo", "browser", "changes", "terminal"] as PanelTab[]).map(
+            (item) => (
+              <button
+                key={item}
+                type="button"
+                role="tab"
+                aria-selected={tab === item}
+                className={`panel-tab ${tab === item ? "is-active" : ""}`}
+                onClick={() => onTabChange(item)}
+              >
+                {t(`panels.${item}`)}
+                {item === "todo" && todos.length > 0 ? (
+                  <span className="panel-count">
+                    {done}/{todos.length}
+                  </span>
+                ) : null}
+                {item === "changes" && changes.length > 0 ? (
+                  <span className="panel-count">{changes.length}</span>
+                ) : null}
+              </button>
+            ),
+          )}
         </div>
+        <IconButton label={t("panels.close")} onClick={onClose}>
+          <X size={15} />
+        </IconButton>
+      </div>
+      <div className="panel-body">
+        {tab === "todo" ? (
+          <TodoTab todos={todos} />
+        ) : tab === "browser" ? (
+          <BrowserPanel
+            active={tab === "browser"}
+            suspended={suspended}
+            initialUrl={initialBrowserUrl}
+            navigation={browserNavigation}
+            reloadToken={browserReloadToken}
+            onNavigationConsumed={onBrowserNavigationConsumed}
+          />
+        ) : tab === "changes" ? (
+          <ChangesTab
+            chatId={chatId}
+            changes={changes}
+            folder={folder}
+            onMutated={onChangeMutation}
+          />
+        ) : (
+          <TerminalTab chatId={chatId} folder={folder} />
+        )}
+      </div>
+    </aside>
+  );
+}
 
-        <div className="relative min-h-0 flex-1">
-          {TABS.map(({ id }) => (
-            <div
-              key={id}
-              className={`absolute inset-0 transition-opacity duration-150 ${
-                rightTab === id ? "pointer-events-auto opacity-100" : "pointer-events-none opacity-0"
-              }`}
-              aria-hidden={rightTab !== id}
+function TodoTab({ todos }: { todos: TodoItem[] }) {
+  const { t } = useI18n();
+  if (todos.length === 0) {
+    return (
+      <div className="panel-scroll">
+        <div className="panel-empty">
+          <ListTodoIcon />
+          <h4>{t("todo.empty")}</h4>
+          <p>{t("todo.emptyHint")}</p>
+        </div>
+      </div>
+    );
+  }
+  const done = todos.filter((item) => item.status === "done").length;
+  const percent = Math.round((done / todos.length) * 100);
+  return (
+    <div className="panel-scroll">
+      <div className="panel-section-head">
+        <span className="panel-section-title">{t("todo.title")}</span>
+        <span className="panel-count">
+          {t("todo.progress", { done, total: todos.length })}
+        </span>
+      </div>
+      <div className="todo-progress" aria-hidden>
+        <span style={{ width: `${percent}%` }} />
+      </div>
+      <div className="todo-list">
+        {todos.map((item, index) => (
+          <div
+            key={item.id || index}
+            className={cn(
+              "todo-item",
+              item.status === "done"
+                ? "done"
+                : item.status === "in_progress"
+                  ? "progress"
+                  : "",
+            )}
+          >
+            <span className="todo-index">{String(index + 1).padStart(2, "0")}</span>
+            <span
+              className={cn(
+                "todo-check",
+                item.status === "done" && "done",
+                item.status === "in_progress" && "progress",
+              )}
             >
-              {id === "preview" && <PreviewPanel />}
-              {id === "browser" && <BrowserPanel />}
-              {id === "todo" && <TodoPanel />}
-              {id === "files" && <FilesPanel />}
+              {item.status === "done" ? (
+                <Check size={10} />
+              ) : item.status === "in_progress" ? (
+                <Loader2 size={10} className="spin" />
+              ) : null}
+            </span>
+            <span className="todo-text">{item.content}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ListTodoIcon() {
+  return <FileCode2 size={20} style={{ opacity: 0.5 }} />;
+}
+
+function ChangesTab({
+  chatId,
+  changes,
+  folder,
+  onMutated,
+}: {
+  chatId: string;
+  changes: ChangeEntry[];
+  folder: string;
+  onMutated: () => void;
+}) {
+  const { t } = useI18n();
+  const { notify } = useToast();
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [diff, setDiff] = useState<string | null>(null);
+  const [kind, setKind] = useState<string>("file");
+  const [loading, setLoading] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSelectedId(null);
+    setDiff(null);
+  }, [chatId]);
+
+  const select = async (change: ChangeEntry) => {
+    if (selectedId === change.id && diff !== null) {
+      setSelectedId(null);
+      setDiff(null);
+      return;
+    }
+    setSelectedId(change.id);
+    setLoading(true);
+    try {
+      const result = await api.getChangeDiff(change.id);
+      setDiff(result.diff);
+      setKind(result.kind);
+    } catch (error) {
+      setDiff(null);
+      notify(toCommandError(error).message, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const act = async (change: ChangeEntry, action: "accept" | "reject") => {
+    setBusyId(change.id);
+    try {
+      if (action === "accept") {
+        await api.acceptChange(change.id);
+        notify(t("toasts.fileAccepted"), "success");
+      } else {
+        const result = await api.rejectChange(change.id);
+        if (result.restored > 0) notify(t("toasts.fileRejected"), "success");
+        if (result.skipped.length > 0) {
+          notify(t("chat.restoreSkipped", { count: result.skipped.length }), "error");
+        }
+      }
+      onMutated();
+    } catch (error) {
+      notify(toCommandError(error).message, "error");
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  if (changes.length === 0) {
+    return (
+      <div className="panel-scroll">
+        <div className="panel-empty">
+          <FilePenLine size={20} style={{ opacity: 0.5 }} />
+          <h4>{t("changes.empty")}</h4>
+          <p>{t("changes.emptyHint")}</p>
+        </div>
+      </div>
+    );
+  }
+
+  const pending = changes.filter((change) => change.status === "pending").length;
+
+  return (
+    <div className="panel-scroll">
+      <div className="panel-section-head">
+        <span className="panel-section-title">
+          {t("changes.changeCount", { count: changes.length })}
+          {pending > 0 ? ` · ${t("changes.pending")} ${pending}` : ""}
+        </span>
+      </div>
+        <div className="change-list">
+          {changes.map((change) => (
+            <div key={change.id}>
+              <div
+                className={cn(
+                  "change-row",
+                  selectedId === change.id && "is-active",
+                )}
+                onClick={() => void select(change)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    void select(change);
+                  }
+                }}
+              >
+                <span className="change-icon">
+                  {changeIcon(change.kind, change.relativePath)}
+                </span>
+                <span className="change-info">
+                  <span className="change-path">
+                    {relativePath(folder, change.path) || change.relativePath}
+                  </span>
+                  <span className="change-sub">
+                    {t("changes.turn")} {truncate(change.turnId, 8)}
+                  </span>
+                </span>
+                <span className="change-counts">
+                  {change.additions > 0 ? (
+                    <span className="add">+{change.additions}</span>
+                  ) : null}
+                  {change.deletions > 0 ? (
+                    <span className="del">-{change.deletions}</span>
+                  ) : null}
+                </span>
+                <span className={cn("change-status", change.status)}>
+                  {t(`changes.status${capitalize(change.status)}`) !==
+                  `changes.status${capitalize(change.status)}`
+                    ? t(`changes.status${capitalize(change.status)}`)
+                    : change.status}
+                </span>
+                {change.status === "pending" ? (
+                  <span className="change-row-actions">
+                    <button
+                      type="button"
+                      className="mini-icon-btn"
+                      aria-label={t("changes.accept")}
+                      title={t("changes.accept")}
+                      disabled={busyId === change.id}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void act(change, "accept");
+                      }}
+                    >
+                      <Check size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-icon-btn"
+                      aria-label={t("changes.reject")}
+                      title={t("changes.reject")}
+                      disabled={busyId === change.id}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void act(change, "reject");
+                      }}
+                    >
+                      <X size={12} />
+                    </button>
+                  </span>
+                ) : null}
+              </div>
+              {selectedId === change.id ? (
+                <div className="change-detail">
+                  <div className="change-detail-head">
+                    <span>{change.relativePath}</span>
+                    <span className="spacer" />
+                    {loading ? <Loader2 size={12} className="spin" /> : null}
+                  </div>
+                  <div className="change-diff">
+                    {diff ? (
+                      kind === "file" && diff.trim() ? (
+                        <DiffView diff={diff} />
+                      ) : (
+                        <div className="mention-footer">
+                          {t("changes.diffUnavailable")}
+                        </div>
+                      )
+                    ) : !loading ? (
+                      <div className="mention-footer">
+                        {t("changes.diffUnavailable")}
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
             </div>
           ))}
         </div>
-      </div>
-
-      {/* collapsed rail */}
-      <div
-        className={`absolute inset-y-0 left-0 flex w-11 flex-col items-center py-3 transition-opacity duration-150 ${
-          rightOpen ? "pointer-events-none opacity-0" : "opacity-100"
-        }`}
-        aria-hidden={rightOpen}
-      >
-        <Tip text={t("right.expand")}>
-          <IconButton onClick={() => setRightOpen(true)} title={t("right.expand")}>
-            <PanelRightOpen size={15} />
-          </IconButton>
-        </Tip>
-        <div className="mt-3 flex flex-col items-center gap-1">{TABS.map((tab) => railButton(tab, true))}</div>
-      </div>
-    </motion.aside>
+    </div>
   );
+}
+
+function capitalize(value: string) {
+  return value.charAt(0).toUpperCase() + value.slice(1);
+}
+
+function TerminalTab({ chatId, folder }: { chatId: string; folder: string }) {
+  const { t } = useI18n();
+  const { notify } = useToast();
+  const [sessions, setSessions] = useState<TerminalSessionInfo[]>([]);
+  const [outputs, setOutputs] = useState<Record<string, string>>({});
+  const [command, setCommand] = useState("");
+  const [starting, setStarting] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const logRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  const refresh = useCallback(async () => {
+    try {
+      const list = await api.terminalList(chatId);
+      setSessions(list);
+      const next: Record<string, string> = {};
+      for (const session of list) {
+        next[session.id] = await api.terminalOutput(session.id);
+      }
+      setOutputs((current) => ({ ...current, ...next }));
+    } catch {
+      // The chat may be gone; the tab simply stays empty.
+    }
+  }, [chatId]);
+
+  useEffect(() => {
+    setSessions([]);
+    setOutputs({});
+    void refresh();
+  }, [chatId, refresh]);
+
+  useEffect(() => {
+    const unlisteners: Promise<() => void>[] = [
+      onAppEvent<{ sessionId: string; chatId: string; text: string }>(
+        "command-output",
+        (payload) => {
+          setOutputs((current) => ({
+            ...current,
+            [payload.sessionId]: (current[payload.sessionId] ?? "") + payload.text,
+          }));
+        },
+      ),
+      onAppEvent<{
+        sessionId: string;
+        chatId: string;
+        code: number | null;
+        status: string;
+      }>("command-exit", (payload) => {
+        setSessions((current) =>
+          current.map((session) =>
+            session.id === payload.sessionId
+              ? { ...session, status: payload.status }
+              : session,
+          ),
+        );
+      }),
+      onAppEvent<string>("command-stopped", (sessionId) => {
+        setSessions((current) =>
+          current.map((session) =>
+            session.id === sessionId
+              ? { ...session, status: "stopped" }
+              : session,
+          ),
+        );
+      }),
+    ];
+    return () => {
+      for (const promise of unlisteners) {
+        void promise.then((unlisten) => unlisten());
+      }
+    };
+  }, []);
+
+  // Pick up sessions the agent starts mid-turn.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      void refresh();
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [refresh]);
+
+  useEffect(() => {
+    for (const element of Object.values(logRefs.current)) {
+      if (element) element.scrollTop = element.scrollHeight;
+    }
+  }, [outputs]);
+
+  const run = async () => {
+    const value = command.trim();
+    if (!value || starting) return;
+    setStarting(true);
+    try {
+      const session = await api.terminalStart(chatId, value);
+      setCommand("");
+      setSessions((current) => [...current, session]);
+      setOutputs((current) => ({ ...current, [session.id]: "" }));
+      notify(t("terminal.started"), "success");
+    } catch (error) {
+      notify(toCommandError(error).message, "error");
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const stop = async (session: TerminalSessionInfo) => {
+    try {
+      await api.terminalStop(session.id);
+      notify(t("terminal.killed"), "success");
+    } catch (error) {
+      notify(toCommandError(error).message, "error");
+    }
+  };
+
+  const clear = async (sessionId: string) => {
+    try {
+      await api.terminalClear(sessionId);
+      setOutputs((current) => ({ ...current, [sessionId]: "" }));
+    } catch {
+      // ignore
+    }
+  };
+
+  const copy = async (sessionId: string) => {
+    try {
+      await navigator.clipboard.writeText(outputs[sessionId] ?? "");
+      setCopiedId(sessionId);
+      window.setTimeout(() => setCopiedId(null), 1400);
+    } catch {
+      // ignore
+    }
+  };
+
+  const statusLabel = (status: string) => {
+    const key = `terminal.${status}`;
+    const label = t(key);
+    return label === key ? status : label;
+  };
+
+  return (
+    <div className="terminal-panel">
+      <div className="panel-scroll" style={{ flex: 1, minHeight: 0 }}>
+        {sessions.length === 0 ? (
+          <div className="terminal-empty">
+            <SquareTerminal size={18} style={{ opacity: 0.5, marginBottom: 6 }} />
+            <div>{t("terminal.empty")}</div>
+            <div style={{ fontSize: 11, marginTop: 3, color: "var(--text-faint)" }}>
+              {t("terminal.emptyHint")}
+            </div>
+          </div>
+        ) : (
+          sessions.map((session) => (
+            <div className="terminal-session" key={session.id}>
+              <div className="terminal-session-head">
+                <span className="terminal-session-title" title={session.command}>
+                  {session.title}
+                </span>
+                <span
+                  className={cn(
+                    "terminal-status",
+                    session.status === "running" && "running",
+                  )}
+                >
+                  {statusLabel(session.status)}
+                </span>
+                <button
+                  type="button"
+                  className="mini-icon-btn"
+                  aria-label={t("common.copy")}
+                  title={t("common.copy")}
+                  onClick={() => void copy(session.id)}
+                >
+                  {copiedId === session.id ? (
+                    <Check size={12} />
+                  ) : (
+                    <Copy size={12} />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="mini-icon-btn"
+                  aria-label={t("terminal.clear")}
+                  title={t("terminal.clear")}
+                  onClick={() => void clear(session.id)}
+                >
+                  <EraserIcon />
+                </button>
+                {session.status === "running" ? (
+                  <button
+                    type="button"
+                    className="mini-icon-btn"
+                    aria-label={t("terminal.stop")}
+                    title={t("terminal.stop")}
+                    onClick={() => void stop(session)}
+                  >
+                    <CircleStop size={13} />
+                  </button>
+                ) : null}
+              </div>
+              <div
+                className="terminal-log"
+                ref={(element) => {
+                  logRefs.current[session.id] = element;
+                }}
+              >
+                {outputs[session.id] || ""}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+      <div className="terminal-composer">
+        <div className="terminal-cwd" title={folder}>
+          {t("terminal.cwd")}: {folder}
+        </div>
+        <div className="terminal-input-row">
+          <input
+            className="input"
+            value={command}
+            placeholder={t("terminal.placeholder")}
+            aria-label={t("terminal.placeholder")}
+            spellCheck={false}
+            onChange={(event) => setCommand(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                void run();
+              }
+            }}
+          />
+          <Button
+            size="sm"
+            variant="secondary"
+            loading={starting}
+            disabled={!command.trim()}
+            onClick={() => void run()}
+          >
+            <Play size={12} style={{ marginRight: 4 }} />
+            {t("terminal.run")}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function EraserIcon() {
+  return <Trash2 size={12} />;
 }

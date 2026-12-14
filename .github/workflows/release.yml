@@ -1,0 +1,131 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: ${{ !contains(github.event.head_commit.message, '[skip release]') }}
+    runs-on: windows-latest
+    env:
+      FLUX_SOURCE_URL: https://github.com/${{ github.repository }}
+      FLUX_RELEASE_BASE_URL: https://github.com/${{ github.repository }}/releases/latest/download
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build output
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Verify the updater signing key
+        shell: pwsh
+        run: |
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
+            throw "TAURI_SIGNING_PRIVATE_KEY is not configured. Generate a Tauri signing key and add it as a repository secret."
+          }
+
+      - name: Compute the release version
+        id: version
+        shell: pwsh
+        run: |
+          $majorMinor = (Get-Content VERSION -Raw).Trim()
+          if ($majorMinor -notmatch '^\d+\.\d+$') {
+            throw "VERSION must be MAJOR.MINOR. Found '$majorMinor'."
+          }
+          $build = (& git rev-list --count HEAD).Trim()
+          $version = "$majorMinor.$build"
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=v$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Releasing Flux Code $version"
+
+      - name: Collect release notes
+        shell: pwsh
+        run: |
+          $previous = (& git describe --tags --abbrev=0 2>$null)
+          if ($LASTEXITCODE -eq 0 -and $previous) {
+            $range = "$previous..HEAD"
+          } else {
+            $range = "HEAD"
+          }
+          $lines = & git log $range --pretty=format:"- %s" --no-merges
+          if (-not $lines) { $lines = @("- Flux Code release") }
+          $lines = $lines | Where-Object { $_ -notmatch '\[skip release\]' }
+          $notes = "## Flux Code ${{ steps.version.outputs.version }}`n`n" + ($lines -join "`n")
+          [System.IO.File]::WriteAllText("release-notes.md", $notes, (New-Object System.Text.UTF8Encoding($false)))
+          Get-Content release-notes.md
+
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build the app, installer and signed update
+        shell: pwsh
+        env:
+          FLUX_VERSION: ${{ steps.version.outputs.version }}
+          FLUX_RELEASE_NOTES_FILE: release-notes.md
+        run: |
+          # build.ps1 reads VERSION and computes the same MAJOR.MINOR.BUILD, but
+          # FLUX_VERSION makes the value explicit for the release job.
+          ./build.ps1 -SkipInstall
+
+      - name: Verify the release assets
+        shell: pwsh
+        run: |
+          $required = @(
+            "dist/Flux.exe",
+            "dist/Installer.exe",
+            "dist/Installer.exe.sig",
+            "dist/latest.json"
+          )
+          foreach ($file in $required) {
+            if (-not (Test-Path $file)) { throw "Missing release asset: $file" }
+          }
+          $manifest = Get-Content dist/latest.json -Raw | ConvertFrom-Json
+          if ($manifest.version -ne "${{ steps.version.outputs.version }}") {
+            throw "latest.json has the wrong version."
+          }
+
+      - name: Create the GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          if (& git rev-parse "$tag" 2>$null) {
+            Write-Host "Tag $tag already exists; reusing it."
+          } else {
+            & git tag "$tag"
+            & git push origin "$tag"
+          }
+          & gh release create $tag `
+            "dist/Flux.exe" `
+            "dist/Installer.exe" `
+            "dist/Installer.exe.sig" `
+            "dist/latest.json" `
+            --title "Flux Code ${{ steps.version.outputs.version }}" `
+            --notes-file release-notes.md `
+            --latest

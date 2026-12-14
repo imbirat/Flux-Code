@@ -1,90 +1,375 @@
-import { useState } from "react";
-import { ExternalLink, Globe, RefreshCw } from "lucide-react";
-import { useStore } from "../lib/store";
-import { api } from "../lib/tauri";
-import { normalizeHttpUrl } from "../lib/safeUrl";
-import { IconButton, Tip } from "./ui";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
+  CornerDownLeft,
+  Globe2,
+  Loader2,
+  RotateCw,
+} from "lucide-react";
+import {
+  api,
+  onAppEvent,
+  openExternal,
+  toCommandError,
+} from "../lib/api";
+import { useI18n } from "../lib/i18n";
+import type { BrowserBounds, BrowserPageLoadEvent } from "../lib/types";
+import { BrandMark } from "./Brand";
+import { IconButton } from "./ui";
 
-export default function BrowserPanel() {
-  const t = useStore((s) => s.t);
-  const [value, setValue] = useState("");
-  const [url, setUrl] = useState("");
-  const [nonce, setNonce] = useState(0);
-  const [error, setError] = useState("");
+function boundsFrom(element: HTMLElement): BrowserBounds {
+  const rect = element.getBoundingClientRect();
+  return {
+    x: Math.round(rect.left),
+    y: Math.round(rect.top),
+    width: Math.round(rect.width),
+    height: Math.round(rect.height),
+  };
+}
 
-  const go = () => {
-    const normalized = normalizeHttpUrl(value);
-    if (!normalized) {
-      setError(t("browser.invalid"));
+function isLocalhost(url: string) {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "0.0.0.0"
+    );
+  } catch {
+    return false;
+  }
+}
+
+function pageIsEmpty(url: string) {
+  return (
+    !url ||
+    url === "about:blank" ||
+    url.includes("browser-empty.html")
+  );
+}
+
+export type BrowserNavigation = { url: string; token: number };
+
+export function BrowserPanel({
+  active,
+  suspended,
+  initialUrl,
+  navigation,
+  reloadToken,
+  onNavigationConsumed,
+}: {
+  active: boolean;
+  suspended: boolean;
+  initialUrl: string | null;
+  navigation: BrowserNavigation | null;
+  reloadToken: number;
+  onNavigationConsumed?: (token: number) => void;
+}) {
+  const { t } = useI18n();
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const createdRef = useRef(false);
+  const consumedRef = useRef(0);
+  const [address, setAddress] = useState(initialUrl ?? "");
+  const [current, setCurrent] = useState<string | null>(
+    initialUrl && !pageIsEmpty(initialUrl) ? initialUrl : null,
+  );
+  const [ready, setReady] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const applyUrl = useCallback((url: string | null) => {
+    if (!url || pageIsEmpty(url)) {
+      setAddress("");
+      setCurrent(null);
       return;
     }
-    setError("");
-    setValue(normalized);
-    setUrl(normalized);
-    setNonce((x) => x + 1);
+    setAddress(url);
+    setCurrent(url);
+  }, []);
+
+  // Create the child webview the first time this tab is visible, then keep it
+  // in sync with the panel bounds and the address the user asked for.
+  useEffect(() => {
+    if (!active || suspended) {
+      if (createdRef.current) void api.browserHide();
+      return;
+    }
+    const element = viewportRef.current;
+    if (!element) return;
+    let cancelled = false;
+    const bounds = boundsFrom(element);
+    const run = async () => {
+      try {
+        if (!createdRef.current) {
+          const target =
+            navigation && navigation.token > consumedRef.current
+              ? navigation.url
+              : null;
+          const url = await api.browserShow(target, bounds);
+          if (cancelled) return;
+          createdRef.current = true;
+          setReady(true);
+          if (target) {
+            consumedRef.current = navigation?.token ?? 0;
+            applyUrl(target);
+            if (navigation) onNavigationConsumed?.(navigation.token);
+          } else if (url && !pageIsEmpty(url)) {
+            applyUrl(url);
+          } else if (initialUrl) {
+            setAddress(initialUrl);
+          }
+        } else {
+          await api.browserSetBounds(bounds);
+          if (
+            navigation &&
+            navigation.token > consumedRef.current
+          ) {
+            consumedRef.current = navigation.token;
+            const normalized = await api.browserNavigate(navigation.url);
+            if (!cancelled) {
+              applyUrl(normalized);
+              setLoading(true);
+              onNavigationConsumed?.(navigation.token);
+            }
+          }
+        }
+        if (!cancelled) setError(null);
+      } catch (err) {
+        if (!cancelled) {
+          setError(toCommandError(err).message);
+          setLoading(false);
+        }
+      }
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [active, suspended, navigation, initialUrl, applyUrl]);
+
+  // Keep the native view over the DOM viewport as the layout changes.
+  useEffect(() => {
+    if (!active || suspended) return;
+    const element = viewportRef.current;
+    if (!element) return;
+    let frame = 0;
+    const update = () => {
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        if (createdRef.current) void api.browserSetBounds(boundsFrom(element));
+      });
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    window.addEventListener("resize", update);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", update);
+      window.cancelAnimationFrame(frame);
+    };
+  }, [active, suspended]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let alive = true;
+    void onAppEvent<BrowserPageLoadEvent>("browser-page-load", (payload) => {
+      if (pageIsEmpty(payload.url)) {
+        applyUrl(null);
+        setLoading(false);
+        return;
+      }
+      applyUrl(payload.url);
+      setLoading(payload.event === "started");
+    }).then((fn) => {
+      if (alive) unlisten = fn;
+      else fn();
+    });
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [applyUrl]);
+
+  // Hide the native view whenever an overlay needs to be above the app.
+  useEffect(() => {
+    if (!createdRef.current) return;
+    if (suspended) {
+      void api.browserHide();
+    } else if (active) {
+      const element = viewportRef.current;
+      if (element) void api.browserSetBounds(boundsFrom(element));
+    }
+  }, [suspended, active]);
+
+  useEffect(() => {
+    if (!active || suspended || !createdRef.current || !current) return;
+    if (!isLocalhost(current)) return;
+    void api.browserReload().catch(() => undefined);
+  }, [reloadToken, active, suspended, current]);
+
+  // The child webview is native, not part of the React tree. Drop it when the
+  // panel closes so it cannot float over another view.
+  useEffect(() => {
+    return () => {
+      if (createdRef.current) void api.browserHide();
+    };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    void api
+      .browserState()
+      .then((url) => {
+        if (!alive) return;
+        if (url && !pageIsEmpty(url)) {
+          applyUrl(url);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [applyUrl]);
+
+  const go = async () => {
+    const value = address.trim();
+    if (!value) {
+      setError(t("browser.notReady"));
+      return;
+    }
+    setError(null);
+    setLoading(true);
+    try {
+      if (!createdRef.current) {
+        const element = viewportRef.current;
+        if (!element) return;
+        const url = await api.browserShow(value, boundsFrom(element));
+        createdRef.current = true;
+        setReady(true);
+        applyUrl(url || value);
+      } else {
+        const normalized = await api.browserNavigate(value);
+        applyUrl(normalized);
+      }
+    } catch (err) {
+      setError(toCommandError(err).message);
+      setLoading(false);
+    }
+  };
+
+  const history = async (direction: "back" | "forward") => {
+    try {
+      await api.browserHistory(direction);
+      window.setTimeout(() => {
+        void api
+          .browserState()
+          .then((url) => {
+            if (url) applyUrl(url);
+          })
+          .catch(() => undefined);
+      }, 260);
+    } catch (err) {
+      setError(toCommandError(err).message);
+    }
+  };
+
+  const reload = async () => {
+    if (!createdRef.current) {
+      await go();
+      return;
+    }
+    setLoading(true);
+    try {
+      await api.browserReload();
+    } catch (err) {
+      setLoading(false);
+      setError(toCommandError(err).message);
+    }
+  };
+
+  const openSystem = () => {
+    const url = current || address.trim();
+    if (url) void openExternal(url);
   };
 
   return (
-    <div className="flex h-full flex-col">
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          go();
-        }}
-        className="flex flex-none h-9 items-center gap-1.5 border-b border-line px-2.5"
-      >
-        <input
-          value={value}
-          onChange={(e) => {
-            setValue(e.target.value);
-            if (error) setError("");
+    <div className="browser-panel">
+      <div className="browser-toolbar">
+        <IconButton
+          label={t("browser.back")}
+          disabled={!createdRef.current}
+          onClick={() => void history("back")}
+        >
+          <ArrowLeft size={14} />
+        </IconButton>
+        <IconButton
+          label={t("browser.forward")}
+          disabled={!createdRef.current}
+          onClick={() => void history("forward")}
+        >
+          <ArrowRight size={14} />
+        </IconButton>
+        <form
+          className="browser-address"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void go();
           }}
-          placeholder={t("browser.placeholder")}
-          spellCheck={false}
-          aria-invalid={!!error}
-          className={`h-6 min-w-0 flex-1 rounded-md border bg-bg px-2 font-mono text-[11.5px] outline-none ${
-            error ? "border-err/60 focus:border-err" : "border-line focus:border-line2"
-          }`}
-        />
-        <Tip text={t("preview.refresh")}>
-          <IconButton
-            className="h-6 w-6"
-            onClick={() => url && setNonce((n) => n + 1)}
-            title={t("preview.refresh")}
+        >
+          {loading ? (
+            <Loader2 size={12} className="spin" />
+          ) : (
+            <Globe2 size={12} />
+          )}
+          <input
+            value={address}
+            onChange={(event) => setAddress(event.target.value)}
+            placeholder={t("browser.addressPlaceholder")}
+            aria-label={t("browser.addressPlaceholder")}
+            spellCheck={false}
+          />
+          <button
+            type="submit"
+            className="mini-icon-btn"
+            aria-label={t("browser.go")}
+            title={t("browser.go")}
           >
-            <RefreshCw size={12} />
-          </IconButton>
-        </Tip>
-        <Tip text={t("preview.openExternal")}>
-          <IconButton
-            className="h-6 w-6"
-            onClick={() => url && api.openExternal(url).catch(() => {})}
-            title={t("preview.openExternal")}
-          >
-            <ExternalLink size={12} />
-          </IconButton>
-        </Tip>
-      </form>
-      {error && (
-        <div className="flex-none border-b border-err/30 bg-err/10 px-3 py-1.5 text-[11px] text-err">
-          {error}
+            <CornerDownLeft size={12} />
+          </button>
+        </form>
+        <IconButton
+          label={t("browser.reload")}
+          onClick={() => void reload()}
+        >
+          <RotateCw size={13} />
+        </IconButton>
+        <IconButton
+          label={t("browser.openSystem")}
+          disabled={!current && !address.trim()}
+          onClick={openSystem}
+        >
+          <ArrowUpRight size={13} />
+        </IconButton>
+      </div>
+      {loading ? (
+        <div className="browser-progress" aria-hidden>
+          <div className="browser-loading-bar" />
         </div>
-      )}
-      {url ? (
-        <iframe
-          key={`${url}-${nonce}`}
-          src={url}
-          title={t("browser.title")}
-          className="min-h-0 flex-1 border-0 bg-white"
-          sandbox="allow-scripts allow-forms allow-popups allow-modals"
-          referrerPolicy="no-referrer"
-        />
-      ) : (
-        <div className="flex h-full flex-col items-center justify-center px-6 text-center">
-          <Globe size={22} className="text-faint" />
-          <p className="mt-3 max-w-56 text-[12px] text-faint">{t("browser.placeholder")}</p>
-        </div>
-      )}
+      ) : null}
+      {error ? <div className="browser-error">{error}</div> : null}
+      <div className="browser-viewport" ref={viewportRef}>
+        {!ready || !current ? (
+          <div className="browser-placeholder">
+            <span className="brand-mark" style={{ width: 32, height: 32 }}>
+              <BrandMark size={26} />
+            </span>
+            <h4>{t("browser.emptyTitle")}</h4>
+            <p>{t("browser.emptyBody")}</p>
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }

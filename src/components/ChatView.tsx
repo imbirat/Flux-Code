@@ -1,287 +1,606 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { motion, AnimatePresence } from "motion/react";
-import { ArrowDown, X } from "lucide-react";
-import { useStore } from "../lib/store";
-import { EASE, fadeRise, baseTransition } from "../lib/motion";
-import type { Attachment, ChatMessage } from "../lib/types";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowDown,
+  Copy,
+  Download,
+  FileText,
+  FolderOpen,
+  History,
+  PanelRight,
+  ShieldAlert,
+  Sparkles,
+} from "lucide-react";
+import { api, toCommandError } from "../lib/api";
+import { useI18n } from "../lib/i18n";
+import { useToast } from "../lib/toast";
+import type {
+  AskAnswer,
+  Block,
+  ChangeEntry,
+  ChatDetail,
+  ChatTurnSession,
+  PermissionDecision,
+  PermissionMode,
+  StoredMessage,
+  TodoItem,
+} from "../lib/types";
+import { formatTime } from "../lib/utils";
+import {
+  AskCard,
+  AttachmentBlock,
+  CompactionNote,
+  ErrorCard,
+  PermissionCard,
+  PlanCard,
+  ReasoningBlock,
+  StoppedNote,
+  StatusLine,
+  ToolCard,
+} from "./Blocks";
 import { Markdown } from "./Markdown";
-import { ToolCard } from "./ToolCard";
-import { FluxMark, Tip } from "./ui";
+import { Button, ConfirmDialog, IconButton, Modal, Textarea } from "./ui";
 
-const STATUS_LABEL: Record<string, string> = {
-  thinking: "status.thinking",
-  reading: "status.reading",
-  writing: "status.writing",
-  running: "status.running",
-  asking: "status.asking",
-  working: "status.working",
-  "waiting-for-permission": "status.waiting-for-permission",
-};
+const SUGGESTIONS = [
+  { title: "chat.suggestionWrite", sub: "chat.suggestionWriteSub" },
+  { title: "chat.suggestionFix", sub: "chat.suggestionFixSub" },
+  { title: "chat.suggestionExplain", sub: "chat.suggestionExplainSub" },
+  { title: "chat.suggestionRun", sub: "chat.suggestionRunSub" },
+];
 
-function Attachments({ items }: { items: Attachment[] }) {
-  if (!items?.length) return null;
-  return (
-    <div className="mt-1.5 flex flex-wrap gap-1.5">
-      {items.map((a, i) => (
-        <span
-          key={i}
-          className="flex h-6 max-w-52 items-center gap-1.5 rounded-md border border-line bg-raised px-2 font-mono text-[10.5px] text-faint"
-        >
-          <span className="truncate">{a.name}</span>
-          {a.kind === "folder" && <span className="text-faint">/</span>}
-        </span>
-      ))}
-    </div>
-  );
+function messageText(blocks: Block[]): string {
+  return blocks
+    .filter(
+      (block): block is Extract<Block, { type: "text" }> =>
+        block.type === "text",
+    )
+    .map((block) => block.text)
+    .join("\n\n");
 }
 
-function UserMessage({ m }: { m: ChatMessage }) {
-  const t = useStore((s) => s.t);
-  const images = m.meta?.images ?? [];
-  return (
-    <div className="group">
-      <div className="mb-1 flex items-baseline gap-2">
-        <span className="text-[11px] font-medium text-faint">{t("chat.you")}</span>
-      </div>
-      <div className="whitespace-pre-wrap break-words text-[13.5px] leading-relaxed">{m.content}</div>
-      <Attachments items={m.meta?.attachments ?? []} />
-      {images.length > 0 && (
-        <div className="mt-1.5 flex flex-wrap gap-2">
-          {images.map((img, i) => (
-            <img
-              key={i}
-              src={`data:${img.mime};base64,${img.data}`}
-              alt={img.name}
-              className="max-h-44 rounded-lg border border-line"
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  );
+function BlockView({
+  block,
+  interactive,
+  planActive,
+  chatId,
+  onPlanApproved,
+  onRevise,
+}: {
+  block: Block;
+  interactive: boolean;
+  planActive?: boolean;
+  chatId: string;
+  onPlanApproved?: (todos: TodoItem[]) => void;
+  onRevise?: () => void;
+}) {
+  switch (block.type) {
+    case "text":
+      return <Markdown>{block.text}</Markdown>;
+    case "reasoning":
+      return (
+        <ReasoningBlock
+          text={block.text}
+          durationMs={block.durationMs}
+          streaming={interactive && block.durationMs === undefined}
+        />
+      );
+    case "plan":
+      return interactive || planActive ? (
+        <PlanCard
+          text={block.text}
+          chatId={chatId}
+          onApproved={onPlanApproved ?? (() => undefined)}
+          onRevise={onRevise ?? (() => undefined)}
+        />
+      ) : (
+        <PlanCard
+          text={block.text}
+          chatId={chatId}
+          readOnly
+          onApproved={() => undefined}
+          onRevise={() => undefined}
+        />
+      );
+    case "tool":
+      return <ToolCard block={block} running={block.status === "running"} />;
+    case "error":
+      return <ErrorCard message={block.message} detail={block.detail} />;
+    case "stopped":
+      return <StoppedNote />;
+    case "summary":
+      return (
+        <CompactionNote
+          summary={block.text}
+          messagesRemoved={0}
+        />
+      );
+    case "attachment":
+      return (
+        <AttachmentBlock
+          name={block.name}
+          path={block.path}
+          kind={block.kind}
+          size={block.size}
+        />
+      );
+    default:
+      return null;
+  }
 }
 
-function AssistantMessage({ m }: { m: ChatMessage }) {
-  const thinking = m.meta?.thinking as string | undefined;
-  return (
-    <div>
-      {thinking && <ThinkBlock text={thinking} />}
-      <Markdown>{m.content}</Markdown>
-    </div>
-  );
+function messageSummaryText(message: StoredMessage): string {
+  const blocks = (message.blocks ?? []) as Block[];
+  return messageText(blocks);
 }
 
-function ThinkBlock({ text }: { text: string }) {
-  const [open, setOpen] = useState(false);
-  if (!text.trim()) return null;
-  return (
-    <div className="mb-2 overflow-hidden rounded-lg border border-line bg-raised/60">
-      <button
-        onClick={() => setOpen((o) => !o)}
-        className="flex h-7 w-full items-center gap-1.5 px-3 text-left font-mono text-[10.5px] text-faint transition-colors hover:text-dim"
-      >
-        reasoning
-        <span className="ml-auto">{open ? "hide" : `${text.length} chars`}</span>
-      </button>
-      {open && (
-        <div className="max-h-60 overflow-y-auto border-t border-line px-3 py-2 font-mono text-[11px] leading-relaxed text-dim whitespace-pre-wrap">
-          {text}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function StreamingMessage({ chatId }: { chatId: string }) {
-  const buf = useStore((s) => s.streaming[chatId]);
-  if (!buf) return null;
-  const showThinking = buf.thinking.length > 0;
-  return (
-    <div>
-      {showThinking && (
-        <div className="mb-2 font-mono text-[11px] leading-relaxed text-faint">
-          {buf.thinking.length > 400 ? buf.thinking.slice(-400) : buf.thinking}
-        </div>
-      )}
-      <div className="md">
-        <Markdown>{buf.text}</Markdown>
-        <span className="caret-blink -mb-0.5 ml-0.5 inline-block h-[1.05em] w-[3px] translate-y-[3px] rounded-sm bg-ink" />
-      </div>
-    </div>
-  );
-}
-
-export default function ChatView() {
-  const t = useStore((s) => s.t);
-  const activeChatId = useStore((s) => s.activeChatId);
-  const messages = useStore((s) => (activeChatId ? s.messages[activeChatId] : undefined)) ?? [];
-  const tools = useStore((s) => (activeChatId ? s.tools[activeChatId] : undefined));
-  const status = useStore((s) => (activeChatId ? s.status[activeChatId] : undefined));
-  const streaming = useStore((s) => (activeChatId ? s.streaming[activeChatId] : undefined));
-  const error = useStore((s) => (activeChatId ? s.errors[activeChatId] : undefined));
-  const dismissError = useStore((s) => s.dismissError);
-  const booted = useStore((s) => s.booted);
-
+export function ChatView({
+  chat,
+  session,
+  changes,
+  permissionMode,
+  onPermissionReply,
+  onAskReply,
+  onRestoreTurn,
+  onPickFolder,
+  onTogglePanel,
+  panelOpen,
+  onExport,
+  onSuggestion,
+  hasModels,
+  onOpenSettings,
+  onPlanApproved,
+  onRevisePlan,
+  onEnsureChat,
+  fluxRequest,
+}: {
+  chat: ChatDetail;
+  session: ChatTurnSession | undefined;
+  changes: ChangeEntry[];
+  permissionMode: PermissionMode;
+  onPermissionReply: (
+    decision: PermissionDecision,
+    reason?: string,
+  ) => Promise<void>;
+  onAskReply: (answers: AskAnswer[]) => Promise<void>;
+  onRestoreTurn: (turnId: string) => Promise<void>;
+  onPickFolder: () => void;
+  onTogglePanel: () => void;
+  panelOpen: boolean;
+  onExport: () => void;
+  onSuggestion: (text: string) => void;
+  hasModels: boolean;
+  onOpenSettings: () => void;
+  onPlanApproved: (todos: TodoItem[]) => void;
+  onRevisePlan: () => void;
+  onEnsureChat: () => Promise<string>;
+  fluxRequest: number;
+}) {
+  const { t } = useI18n();
+  const { notify } = useToast();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [atBottom, setAtBottom] = useState(true);
+  const [restoringTurn, setRestoringTurn] = useState<string | null>(null);
+  const [fluxOpen, setFluxOpen] = useState(false);
+  const [fluxValue, setFluxValue] = useState("");
+  const [fluxBusy, setFluxBusy] = useState(false);
+  const [fluxChatId, setFluxChatId] = useState<string | null>(null);
+  const lastFluxRequest = useRef(0);
 
-  const liveToolCount = tools ? Object.values(tools).filter((t) => t.state === "running").length : 0;
-  const liveTools = tools
-    ? Object.entries(tools)
-        .filter(([, t]) => t.state === "running" && t.name)
-        .map(([callId, t]) => [callId, t] as const)
-    : [];
-  const hasContent =
-    messages.length > 0 || streaming || liveToolCount > 0 || (status && status !== "thinking");
+  const sending = !!session?.sending;
+  const draft = session?.draft;
 
-  useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (el && atBottom) el.scrollTop = el.scrollHeight;
+  const turnsWithChanges = useMemo(() => {
+    const set = new Set<string>();
+    for (const change of changes) set.add(change.turnId);
+    return set;
+  }, [changes]);
+
+  const onScroll = useCallback(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const distance =
+      element.scrollHeight - element.scrollTop - element.clientHeight;
+    setAtBottom(distance < 90);
+  }, []);
+
+  const jumpToLatest = useCallback(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
+  }, []);
+
+  useEffect(() => {
+    if (!atBottom) return;
+    const element = scrollRef.current;
+    if (!element) return;
+    element.scrollTop = element.scrollHeight;
   });
 
-  const onScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 160);
-  };
+  const scrollToBottomOnTurnStart = useCallback(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    element.scrollTop = element.scrollHeight;
+    setAtBottom(true);
+  }, []);
 
-  const scrollDown = () => {
-    const el = scrollRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
-      setAtBottom(true);
+  const draftBlocks: Block[] = useMemo(
+    () => (draft?.blocks ?? []) as Block[],
+    [draft?.blocks],
+  );
+
+  const latestPlanMessageId = useMemo(() => {
+    for (let index = chat.messages.length - 1; index >= 0; index -= 1) {
+      const message = chat.messages[index];
+      const blocks = (message.blocks ?? []) as Block[];
+      if (blocks.some((block) => block.type === "plan")) return message.id;
+    }
+    return null;
+  }, [chat.messages]);
+
+  const copyMessage = async (message: StoredMessage) => {
+    try {
+      await navigator.clipboard.writeText(messageSummaryText(message));
+      notify(t("toasts.copied"), "success");
+    } catch {
+      notify(t("errors.copyFailed"), "error");
     }
   };
 
+  const openFlux = async () => {
+    try {
+      const id = chat.id || (await onEnsureChat());
+      const info = await api.readFluxMd(id);
+      setFluxChatId(id);
+      setFluxValue(info.content);
+      setFluxOpen(true);
+    } catch (error) {
+      notify(toCommandError(error).message, "error");
+    }
+  };
+
+  useEffect(() => {
+    if (!fluxRequest || fluxRequest === lastFluxRequest.current) return;
+    lastFluxRequest.current = fluxRequest;
+    if (!fluxOpen) void openFlux();
+    // openFlux is intentionally captured for this signal only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fluxRequest]);
+
+  const saveFlux = async () => {
+    const id = fluxChatId ?? chat.id;
+    if (!id) return;
+    setFluxBusy(true);
+    try {
+      await api.writeFluxMd(id, fluxValue);
+      setFluxOpen(false);
+      notify(t("toasts.fluxSaved"), "success");
+    } catch (error) {
+      notify(toCommandError(error).message, "error");
+    } finally {
+      setFluxBusy(false);
+    }
+  };
+
+  const folderLabel = chat.folder ?? t("chat.defaultFolder");
+
   return (
-    <div className="relative min-h-0 flex-1">
-      <div ref={scrollRef} onScroll={onScroll} className="h-full overflow-y-auto overflow-x-hidden">
-        {!hasContent ? (
-          <div className="flex h-full flex-col items-center justify-center px-6 pb-24">
-            <FluxMark size={40} />
-            <h1 className="mt-5 text-[17px] font-semibold tracking-tight">{t("chat.empty.title")}</h1>
-            <p className="mt-2 max-w-sm text-center text-[13px] leading-relaxed text-dim">
-              {t("chat.empty.hint")}
-            </p>
-          </div>
-        ) : (
-          <div className="mx-auto w-full max-w-3xl space-y-5 px-4 py-6">
-            {messages.map((m) =>
-              m.role === "user" ? (
-                <motion.div
-                  key={m.id}
-                  initial={fadeRise.initial}
-                  animate={fadeRise.animate}
-                  transition={baseTransition}
-                >
-                  <UserMessage m={m} />
-                </motion.div>
-              ) : m.role === "tool" ? (
-                <motion.div
-                  key={m.id}
-                  initial={fadeRise.initial}
-                  animate={fadeRise.animate}
-                  transition={baseTransition}
-                >
-                  <ToolCard
-                    name={(m.meta?.toolName as string) ?? ""}
-                    args={m.meta}
-                    state={(m.meta?.state as string) ?? "done"}
-                    result={m.content}
-                    meta={m.meta}
-                  />
-                </motion.div>
-              ) : (
-                <motion.div
-                  key={m.id}
-                  initial={fadeRise.initial}
-                  animate={fadeRise.animate}
-                  transition={baseTransition}
-                >
-                  <AssistantMessage m={m} />
-                </motion.div>
-              ),
-            )}
-            {streaming && <StreamingMessage chatId={activeChatId!} />}
-            {liveTools.map(([callId, t]) => (
-              <motion.div
-                key={callId}
-                initial={fadeRise.initial}
-                animate={fadeRise.animate}
-                transition={baseTransition}
-              >
-                <ToolCard name={t.name ?? ""} args={t.args} state={t.state} result={t.result} meta={t.meta} />
-              </motion.div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      <AnimatePresence>
-        {!atBottom && hasContent && (
-          <motion.div
-            initial={{ opacity: 0, y: 6, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 6, scale: 0.95 }}
-            transition={{ duration: 0.15, ease: EASE }}
-            className="absolute bottom-4 left-1/2 -translate-x-1/2"
+    <>
+      <header className="chat-header">
+        <span className="chat-title" title={chat.title}>
+          {chat.title}
+        </span>
+        <button
+          type="button"
+          className="header-folder"
+          onClick={onPickFolder}
+          title={t("chat.folderPickerTitle")}
+        >
+          <FolderOpen size={12} />
+          <span>{folderLabel}</span>
+        </button>
+        {chat.fluxMdLoaded ? (
+          <span
+            className="header-badge"
+            title={t("chat.loadedFluxMdHint")}
           >
-            <Tip text={t("jump.latest")}>
-              <button
-                onClick={scrollDown}
-                className="flex h-8 w-8 items-center justify-center rounded-full border border-line bg-raised text-dim shadow-[0_4px_16px_rgba(0,0,0,0.4)] transition-colors hover:text-ink"
-              >
-                <ArrowDown size={14} />
-              </button>
-            </Tip>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      <AnimatePresence>
-        {status && (
-          <motion.div
-            initial={{ opacity: 0, y: 4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.15, ease: EASE }}
-            className="absolute bottom-3 left-4 flex items-center gap-2"
-          >
-            <span className={`relative flex h-1.5 w-1.5 flex-none rounded-full ${status === "waiting-for-permission" ? "bg-warn" : "bg-accent"} dot-pulse`} />
-            <span className="shimmer font-mono text-[11px]">
-              {STATUS_LABEL[status] ? t(STATUS_LABEL[status]) : t("status.working")}
+            <FileText size={11} /> FLUX.md
+          </span>
+        ) : null}
+        <span className="header-spacer" />
+        <div className="header-actions">
+          {permissionMode === "full" ? (
+            <span className="header-badge full">
+              <ShieldAlert size={11} /> {t("chat.fullBadge")}
             </span>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      <AnimatePresence>
-        {error && (
-          <motion.div
-            key="error"
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 4 }}
-            transition={{ duration: 0.18, ease: EASE }}
-            className="absolute inset-x-0 bottom-0"
+          ) : null}
+          <IconButton
+            label={t("chat.openFluxMd")}
+            onClick={() => void openFlux()}
           >
-            <div className="mx-auto mb-2 w-full max-w-3xl px-4">
-              <div className="flex items-start gap-2.5 rounded-xl border border-err/40 bg-err/5 px-3.5 py-2.5 backdrop-blur-sm">
-                <span className="mt-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-err">
-                  error
-                </span>
-                <p className="min-w-0 flex-1 break-words text-[12.5px] leading-relaxed text-dim">{error}</p>
-                <button
-                  onClick={() => dismissError(activeChatId!)}
-                  className="mt-0.5 text-faint transition-colors hover:text-ink"
-                >
-                  <X size={13} />
-                </button>
+            <FileText size={15} />
+          </IconButton>
+          <IconButton label={t("chat.export")} onClick={onExport}>
+            <Download size={15} />
+          </IconButton>
+          <IconButton
+            label={panelOpen ? t("panels.close") : t("panels.open")}
+            onClick={onTogglePanel}
+            active={panelOpen}
+          >
+            <PanelRight size={15} />
+          </IconButton>
+        </div>
+      </header>
+
+      <div className="chat-main">
+        <div className="chat-scroll" ref={scrollRef} onScroll={onScroll}>
+          {chat.messages.length === 0 && draftBlocks.length === 0 && !sending ? (
+            <div className="chat-column">
+              <div className="empty-chat">
+                <div className="empty-kicker">
+                  <span className="dot dot-green" />
+                  {t("chat.emptyKicker", { folder: folderLabel })}
+                </div>
+                <h1 className="empty-title">{t("chat.emptyTitle")}</h1>
+                <p className="empty-subtitle">{t("chat.emptySubtitle")}</p>
+                <div className="suggestion-grid">
+                  {SUGGESTIONS.map((suggestion) => (
+                    <button
+                      key={suggestion.title}
+                      type="button"
+                      className="suggestion"
+                      onClick={() => onSuggestion(t(suggestion.title))}
+                    >
+                      <strong>{t(suggestion.title)}</strong>
+                      <span>{t(suggestion.sub)}</span>
+                    </button>
+                  ))}
+                </div>
+                {!hasModels ? (
+                  <div className="setup-hint">
+                    <Sparkles size={14} style={{ flexShrink: 0 }} />
+                    <span>{t("chat.setupHint")}</span>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={onOpenSettings}
+                    >
+                      {t("chat.connectProvider")}
+                    </button>
+                  </div>
+                ) : null}
               </div>
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
+          ) : (
+            <div className="chat-column">
+              <div className="messages">
+                {chat.messages.map((message) =>
+                  message.role === "user" ? (
+                    <div className="msg msg-user" key={message.id}>
+                      <UserMessage message={message} />
+                    </div>
+                  ) : (
+                    <AssistantMessage
+                      key={message.id}
+                      message={message}
+                      chatId={chat.id}
+                      turnsWithChanges={turnsWithChanges}
+                      planActive={
+                        chat.planMode && message.id === latestPlanMessageId
+                      }
+                      onPlanApproved={onPlanApproved}
+                      onRevisePlan={onRevisePlan}
+                      onCopy={() => void copyMessage(message)}
+                      onRestore={() => setRestoringTurn(message.turnId)}
+                    />
+                  ),
+                )}
+
+                {session?.pending ? (
+                  <div className="msg msg-user">
+                    <UserMessage
+                      message={{
+                        id: "pending",
+                        role: "user",
+                        blocks: session.pending.blocks,
+                        createdAt: session.pending.createdAt,
+                        turnId: session.pending.turnId,
+                        meta: {},
+                      }}
+                    />
+                  </div>
+                ) : null}
+
+                {sending || draftBlocks.length > 0 || draft?.permission || draft?.ask ? (
+                  <div className="msg msg-assistant">
+                    <div className="assistant-blocks">
+                      {draftBlocks.map((block, index) => (
+                        <BlockView
+                          key={`${block.type}-${index}`}
+                          block={block}
+                          interactive
+                          chatId={chat.id}
+                          onPlanApproved={(todos) => {
+                            scrollToBottomOnTurnStart();
+                            onPlanApproved(todos);
+                          }}
+                          onRevise={onRevisePlan}
+                        />
+                      ))}
+                      {draft?.status ? (
+                        <StatusLine
+                          status={draft.status}
+                          startedAt={draft.startedAt}
+                        />
+                      ) : null}
+                      {draft?.permission ? (
+                        <PermissionCard
+                          request={draft.permission}
+                          onReply={onPermissionReply}
+                        />
+                      ) : null}
+                      {draft?.ask ? (
+                        <AskCard
+                          request={draft.ask}
+                          onReply={onAskReply}
+                        />
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          )}
+        </div>
+        {!atBottom ? (
+          <button
+            type="button"
+            className="jump-latest"
+            onClick={jumpToLatest}
+          >
+            <ArrowDown size={12} />
+            {t("chat.jumpLatest")}
+          </button>
+        ) : null}
+      </div>
+
+      <ConfirmDialog
+        open={!!restoringTurn}
+        title={t("chat.restoreTitle")}
+        body={t("chat.restoreBody")}
+        confirmLabel={t("chat.restoreTurn")}
+        cancelLabel={t("common.cancel")}
+        onClose={() => setRestoringTurn(null)}
+        onConfirm={() => {
+          const turnId = restoringTurn;
+          setRestoringTurn(null);
+          if (turnId) void onRestoreTurn(turnId);
+        }}
+      />
+
+      <Modal
+        open={fluxOpen}
+        onClose={() => setFluxOpen(false)}
+        width={560}
+        labelledBy="flux-md-title"
+      >
+        <div className="modal-head">
+          <h2 className="modal-title" id="flux-md-title">
+            {t("chat.fluxMdTitle")}
+          </h2>
+          <IconButton label={t("common.close")} onClick={() => setFluxOpen(false)}>
+            <FileText size={15} />
+          </IconButton>
+        </div>
+        <p className="modal-body-text">{t("chat.fluxMdBody")}</p>
+        <Textarea
+          value={fluxValue}
+          onChange={(event) => setFluxValue(event.target.value)}
+          placeholder={t("chat.fluxMdPlaceholder")}
+          rows={10}
+          spellCheck={false}
+        />
+        <div className="modal-actions">
+          <Button variant="ghost" onClick={() => setFluxOpen(false)}>
+            {t("common.cancel")}
+          </Button>
+          <Button
+            variant="primary"
+            loading={fluxBusy}
+            onClick={() => void saveFlux()}
+          >
+            {t("common.save")}
+          </Button>
+        </div>
+      </Modal>
+    </>
+  );
+}
+
+function UserMessage({ message }: { message: StoredMessage }) {
+  const blocks = (message.blocks ?? []) as Block[];
+  const attachments = blocks.filter(
+    (block): block is Extract<Block, { type: "attachment" }> =>
+      block.type === "attachment",
+  );
+  const texts = blocks.filter(
+    (block): block is Extract<Block, { type: "text" }> => block.type === "text",
+  );
+  return (
+    <>
+      {attachments.length > 0 ? (
+        <div className="attachment-row">
+          {attachments.map((attachment, index) => (
+            <AttachmentBlock
+              key={attachment.path || index}
+              name={attachment.name}
+              path={attachment.path}
+              kind={attachment.kind}
+              size={attachment.size}
+            />
+          ))}
+        </div>
+      ) : null}
+      {texts.map((text, index) => (
+        <div className="msg-user-inner" key={index}>
+          {text.text}
+        </div>
+      ))}
+    </>
+  );
+}
+
+function AssistantMessage({
+  message,
+  chatId,
+  turnsWithChanges,
+  planActive,
+  onPlanApproved,
+  onRevisePlan,
+  onCopy,
+  onRestore,
+}: {
+  message: StoredMessage;
+  chatId: string;
+  turnsWithChanges: Set<string>;
+  planActive: boolean;
+  onPlanApproved: (todos: TodoItem[]) => void;
+  onRevisePlan: () => void;
+  onCopy: () => void;
+  onRestore: () => void;
+}) {
+  const { t } = useI18n();
+  const blocks = (message.blocks ?? []) as Block[];
+  const text = messageSummaryText(message);
+  return (
+    <>
+      <div className="msg-meta-row is-visible">
+        <span>{formatTime(message.createdAt)}</span>
+        {text.trim() ? (
+          <button type="button" onClick={onCopy} aria-label={t("chat.copyMessage")}>
+            <Copy size={11} /> {t("common.copy")}
+          </button>
+        ) : null}
+        {message.turnId && turnsWithChanges.has(message.turnId) ? (
+          <button type="button" onClick={onRestore} aria-label={t("chat.restoreTurn")}>
+            <History size={11} /> {t("chat.restoreTurn")}
+          </button>
+        ) : null}
+      </div>
+      <div className="assistant-blocks">
+        {blocks.map((block, index) => (
+          <BlockView
+            key={`${block.type}-${index}`}
+            block={block}
+            interactive={false}
+            planActive={planActive}
+            chatId={chatId}
+            onPlanApproved={(todos) => {
+              onPlanApproved(todos);
+            }}
+            onRevise={onRevisePlan}
+          />
+        ))}
+      </div>
+    </>
   );
 }
