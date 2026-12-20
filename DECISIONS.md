@@ -254,8 +254,9 @@ UI, and what could not be verified in this environment.
 ## Updates and releases
 
 - Version is `MAJOR.MINOR.BUILD`: `VERSION` stores `MAJOR.MINOR` (currently
-  `0.1`), and BUILD is `git rev-list --count HEAD` (currently 6 for the local
-  build, giving `0.1.6`). `build.ps1` stamps the resolved version into
+  `0.1`), and BUILD is `git rev-list --count HEAD` (the committed prebuilt
+  binaries use build 7, giving `0.1.7`; later builds derive BUILD from the
+  commit count). `build.ps1` stamps the resolved version into
   `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and the
   Rust build env, plus `FLUX_COMMIT` and `FLUX_BUILD_DATE`.
 - The actual configured Git remote is
@@ -383,17 +384,17 @@ account, billing or cloud features were copied.
   with a display.
 - `build.ps1 -SkipInstall -Unsigned` (run via `powershell -ExecutionPolicy
   Bypass`) produced `release/fluxcode.exe` (11,780,096 bytes) and
-  `release/fluxinstaller.exe` (5,906,510 bytes) for `0.1.6`, plus
+  `release/fluxinstaller.exe` (5,906,833 bytes) for `0.1.7`, plus
   `release/SHA256SUMS.txt`. Both are Windows executables (MZ header) with
   ProductName `Flux Code`, FileDescription `Flux Code` and FileVersion
-  `0.1.6`; unsigned mode intentionally produced no `.sig`/`latest.json`.
+  `0.1.7`; unsigned mode intentionally produced no `.sig`/`latest.json`.
   Signed release builds and CI publication were not run because the
   repository has no real signing secrets available in this environment.
 - Installer behavior was verified in isolated local tests without running the
   old installer/uninstaller or deleting real user data:
   - Fresh silent install with `/D=<temp dir>`: exit 0, installed `fluxcode.exe`
     and `uninstall.exe`, no legacy `Flux.exe`, registered uninstaller metadata
-    (DisplayName/Publisher Flux Code, version 0.1.6, MainBinaryName
+    (DisplayName/Publisher Flux Code, version 0.1.7, MainBinaryName
     `fluxcode.exe`), created Start menu `Flux Code` and desktop shortcuts
     targeting the installed app, and created empty `Documents\fluxprojects`
     via the known-folder hook.
