@@ -1,0 +1,4 @@
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"pondering","thought":true},{"text":"Hola 世界 "}]}}],"modelVersion":"gemini-2.5-pro","unexpectedField":{"ignored":true}}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"amigo"},{"functionCall":{"name":"write_file","args":{"path":"a.txt","content":"hi"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":11,"candidatesTokenCount":5,"thoughtsTokenCount":4},"promptFeedback":null}
+

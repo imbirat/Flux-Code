@@ -142,7 +142,7 @@ async fn run_turn_inner(
             "This provider has no base URL. Edit it in Settings → Providers.",
         ));
     }
-    if options.permission_mode != "ask" && options.permission_mode != "full" {
+    if !matches!(options.permission_mode.as_str(), "ask" | "approve" | "full") {
         return Err(AppError::new(
             "invalid-permission",
             "The permission mode is not valid.",
@@ -163,7 +163,14 @@ async fn run_turn_inner(
 
     {
         let db = state.lock_db();
-        db::update_chat_model(&db, &chat_id, &options.provider, &model.id, &options.effort)?;
+        let stored_effort = effort.clone().unwrap_or_else(|| "low".into());
+        db::update_chat_model(
+            &db,
+            &chat_id,
+            &options.provider,
+            &model.id,
+            &stored_effort,
+        )?;
         db::update_chat_plan(&db, &chat_id, options.plan_mode)?;
     }
 
@@ -674,13 +681,11 @@ fn handle_provider_event(event: ProviderEvent, channel: &Channel<AgentEvent>, ac
                 let _ = channel.send(AgentEvent::TextDelta { text });
             }
         }
-        ProviderEvent::Reasoning(text) => {
-            if !text.is_empty() {
-                if acc.reasoning_started.is_none() {
-                    acc.reasoning_started = Some(Instant::now());
-                }
-                acc.reasoning.push_str(&text);
-                let _ = channel.send(AgentEvent::ReasoningDelta { text });
+        ProviderEvent::Reasoning(_) => {
+            // Never surface or persist hidden chain-of-thought. Only track that
+            // the model is spending time reasoning so the UI can show a status.
+            if acc.reasoning_started.is_none() {
+                acc.reasoning_started = Some(Instant::now());
             }
         }
         ProviderEvent::ToolCall(call) => {
@@ -707,7 +712,6 @@ fn finalize_reasoning(acc: &mut Accum, channel: &Channel<AgentEvent>) {
 #[derive(Default)]
 struct Accum {
     text: String,
-    reasoning: String,
     reasoning_started: Option<Instant>,
     reasoning_done_ms: Option<u64>,
     tool_calls: Vec<ProviderToolCall>,
@@ -722,13 +726,6 @@ impl Accum {
 
 fn reasoning_and_text_blocks(acc: &Accum) -> Vec<Value> {
     let mut blocks = Vec::new();
-    if !acc.reasoning.is_empty() {
-        blocks.push(json!({
-            "type": "reasoning",
-            "text": acc.reasoning,
-            "durationMs": acc.reasoning_done_ms.unwrap_or(0)
-        }));
-    }
     if !acc.text.trim().is_empty() {
         blocks.push(json!({ "type": "text", "text": acc.text }));
     }

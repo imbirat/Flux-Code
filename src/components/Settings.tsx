@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowLeft,
   Check,
@@ -10,7 +10,10 @@ import {
   MessageSquare,
   Plus,
   RefreshCw,
+  Search,
   Settings as SettingsIcon,
+  ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react";
@@ -24,6 +27,7 @@ import type {
   Language,
   ModelInfo,
   ProviderInfo,
+  SearchProviderInfo,
   Theme,
 } from "../lib/types";
 import { cn } from "../lib/utils";
@@ -44,10 +48,12 @@ import {
 } from "./ui";
 
 export type SettingsSection =
+  | "general"
   | "appearance"
   | "language"
   | "chats"
   | "providers"
+  | "privacy"
   | "about";
 
 export type UpdaterApi = {
@@ -58,6 +64,7 @@ export type UpdaterApi = {
     notes: string | null;
     progress: number | null;
     error: string | null;
+    errorCode?: "signature" | "network" | "busy" | "other" | null;
   };
   checkNow: () => Promise<void>;
   install: () => Promise<void>;
@@ -83,6 +90,7 @@ export function Settings({
   onDataChanged,
   appInfo,
   appData,
+  defaultFolder,
   updater,
   onDeleteAllChats,
 }: {
@@ -96,6 +104,7 @@ export function Settings({
   onDataChanged: () => Promise<void>;
   appInfo: AppInfo;
   appData: string;
+  defaultFolder: string;
   updater: UpdaterApi;
   onDeleteAllChats: () => Promise<void>;
 }) {
@@ -109,67 +118,161 @@ export function Settings({
   const [removeKey, setRemoveKey] = useState<ProviderInfo | null>(null);
   const [removeCustom, setRemoveCustom] = useState<ProviderInfo | null>(null);
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
+  const [search, setSearch] = useState("");
+  const [searchProviders, setSearchProviders] = useState<SearchProviderInfo[]>(
+    [],
+  );
+  const [searchKeyModal, setSearchKeyModal] =
+    useState<SearchProviderInfo | null>(null);
+  const [removeSearchKey, setRemoveSearchKey] =
+    useState<SearchProviderInfo | null>(null);
 
-  const navItems: { id: SettingsSection; icon: typeof Info; label: string }[] = [
-    { id: "appearance", icon: SettingsIcon, label: t("settings.navAppearance") },
-    { id: "language", icon: Languages, label: t("settings.navLanguage") },
-    { id: "chats", icon: MessageSquare, label: t("settings.navChats") },
-    { id: "providers", icon: Cpu, label: t("settings.navProviders") },
-    { id: "about", icon: Info, label: t("settings.navAbout") },
+  useEffect(() => {
+    let alive = true;
+    void api
+      .getSearchProviders()
+      .then((list) => {
+        if (alive && Array.isArray(list)) setSearchProviders(list);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [providers, models]);
+
+  const navItems: {
+    id: SettingsSection;
+    icon: typeof Info;
+    label: string;
+    description: string;
+    group: "app" | "data";
+  }[] = [
+    {
+      id: "general",
+      icon: SlidersHorizontal,
+      label: t("settings.navGeneral"),
+      description: t("settings.generalSubtitle"),
+      group: "app",
+    },
+    {
+      id: "appearance",
+      icon: SettingsIcon,
+      label: t("settings.navAppearance"),
+      description: t("settings.appearanceSubtitle"),
+      group: "app",
+    },
+    {
+      id: "language",
+      icon: Languages,
+      label: t("settings.navLanguage"),
+      description: t("settings.languageSubtitle"),
+      group: "app",
+    },
+    {
+      id: "chats",
+      icon: MessageSquare,
+      label: t("settings.navChats"),
+      description: t("settings.chatsSubtitle"),
+      group: "app",
+    },
+    {
+      id: "providers",
+      icon: Cpu,
+      label: t("settings.navProviders"),
+      description: t("settings.providersSubtitle"),
+      group: "app",
+    },
+    {
+      id: "privacy",
+      icon: ShieldCheck,
+      label: t("settings.navPrivacy"),
+      description: t("settings.privacySubtitle"),
+      group: "data",
+    },
+    {
+      id: "about",
+      icon: Info,
+      label: t("settings.navAbout"),
+      description: t("settings.aboutSubtitle"),
+      group: "data",
+    },
   ];
+  const query = search.trim().toLowerCase();
+  const visibleItems = query
+    ? navItems.filter(
+        (item) =>
+          item.label.toLowerCase().includes(query) ||
+          item.description.toLowerCase().includes(query) ||
+          item.id.includes(query),
+      )
+    : navItems;
 
   return (
     <div className="settings-view">
       <div className="settings-side">
-        <div className="settings-brand">
-          <span className="brand-mark">
-            <BrandMark size={20} />
-          </span>
-          <span>{t("settings.title")}</span>
+        <button type="button" className="settings-back" onClick={onClose}>
+          <ArrowLeft size={15} />
+          <span>{t("settings.backToChat")}</span>
+        </button>
+        <div className="settings-search">
+          <Search size={15} />
+          <input
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder={t("settings.searchPlaceholder")}
+            aria-label={t("settings.searchPlaceholder")}
+            spellCheck={false}
+          />
         </div>
-        <nav className="settings-nav">
-          {navItems.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={cn(
-                "settings-nav-item",
-                section === item.id && "is-active",
-              )}
-              onClick={() => onSection(item.id)}
-            >
-              <span className="menu-icon">
-                <item.icon size={15} />
-              </span>
-              {item.label}
-            </button>
-          ))}
+        <nav className="settings-nav" aria-label={t("settings.title")}>
+          {visibleItems.length === 0 ? (
+            <div className="settings-nav-empty" role="status">
+              {t("settings.searchNoResults")}
+            </div>
+          ) : (
+            (["app", "data"] as const).map((group) => {
+              const items = visibleItems.filter((item) => item.group === group);
+              if (items.length === 0) return null;
+              return (
+                <div className="settings-nav-group" key={group}>
+                  <div className="settings-nav-heading">
+                    {group === "app"
+                      ? t("settings.navGroupApp")
+                      : t("settings.navGroupData")}
+                  </div>
+                  {items.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={cn(
+                        "settings-nav-item",
+                        section === item.id && "is-active",
+                      )}
+                      aria-current={section === item.id ? "page" : undefined}
+                      onClick={() => onSection(item.id)}
+                    >
+                      <span className="menu-icon">
+                        <item.icon size={16} />
+                      </span>
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              );
+            })
+          )}
         </nav>
-        <div className="settings-side-foot">
-          <Button variant="ghost" onClick={onClose} className="w-full">
-            <ArrowLeft size={14} style={{ marginRight: 6 }} />
-            {t("settings.backToChat")}
-          </Button>
-        </div>
       </div>
 
       <div className="settings-main">
-        <div className="settings-topbar">
-          <span style={{ fontSize: 13, fontWeight: 550 }}>
-            {t(`settings.nav${section.charAt(0).toUpperCase()}${section.slice(1)}`) !==
-            `settings.nav${section.charAt(0).toUpperCase()}${section.slice(1)}`
-              ? t(
-                  `settings.nav${section.charAt(0).toUpperCase()}${section.slice(1)}`,
-                )
-              : t("settings.title")}
-          </span>
-          <span className="header-spacer" />
-          <IconButton label={t("settings.close")} onClick={onClose}>
-            <X size={15} />
-          </IconButton>
-        </div>
         <div className="settings-content">
-          {section === "appearance" ? (
+          {section === "general" ? (
+            <GeneralSection
+              settings={settings}
+              onSettings={onSettings}
+              defaultFolder={defaultFolder}
+            />
+          ) : section === "appearance" ? (
             <AppearanceSection
               settings={settings}
               onSettings={onSettings}
@@ -185,12 +288,20 @@ export function Settings({
             <ProvidersSection
               providers={providers}
               models={models}
+              searchProviders={searchProviders}
               onAddKey={setKeyModal}
               onSelectModels={setModelsModal}
               onAddCustom={() => setCustomModal({ provider: null })}
               onEditCustom={(provider) => setCustomModal({ provider })}
               onRemoveCustom={setRemoveCustom}
               onRemoveKey={setRemoveKey}
+              onConnectSearch={setSearchKeyModal}
+              onRemoveSearch={setRemoveSearchKey}
+            />
+          ) : section === "privacy" ? (
+            <PrivacySection
+              appData={appData}
+              onDeleteAll={() => setConfirmDeleteAll(true)}
             />
           ) : (
             <AboutSection
@@ -209,6 +320,16 @@ export function Settings({
           onClose={() => setKeyModal(null)}
           onConnected={() => {
             setKeyModal(null);
+            void onDataChanged();
+          }}
+        />
+      ) : null}
+      {searchKeyModal ? (
+        <SearchKeyModal
+          provider={searchKeyModal}
+          onClose={() => setSearchKeyModal(null)}
+          onConnected={() => {
+            setSearchKeyModal(null);
             void onDataChanged();
           }}
         />
@@ -255,6 +376,26 @@ export function Settings({
       />
 
       <ConfirmDialog
+        open={!!removeSearchKey}
+        title={t("settings.removeSearchKeyTitle")}
+        body={t("settings.removeSearchKeyBody")}
+        confirmLabel={t("settings.removeKey")}
+        cancelLabel={t("common.cancel")}
+        danger
+        onClose={() => setRemoveSearchKey(null)}
+        onConfirm={() => {
+          if (!removeSearchKey) return;
+          void api
+            .disconnectSearchProvider(removeSearchKey.id)
+            .then(() => {
+              notify(t("settings.keyRemoved"), "success");
+              return onDataChanged();
+            })
+            .catch((error) => notify(toCommandError(error).message, "error"));
+        }}
+      />
+
+      <ConfirmDialog
         open={!!removeCustom}
         title={t("settings.removeCustomTitle")}
         body={t("settings.removeCustomBody")}
@@ -290,6 +431,142 @@ export function Settings({
   );
 }
 
+function GeneralSection({
+  settings,
+  onSettings,
+  defaultFolder,
+}: {
+  settings: AppSettings;
+  onSettings: (patch: Partial<AppSettings>) => void;
+  defaultFolder: string;
+}) {
+  const { t } = useI18n();
+  return (
+    <section className="setting-section">
+      <div className="settings-head">
+        <h1 className="settings-title">{t("settings.generalTitle")}</h1>
+        <p className="settings-subtitle">{t("settings.generalSubtitle")}</p>
+      </div>
+      <div className="setting-card">
+        <div className="setting-row">
+          <div>
+            <div className="setting-label">
+              {t("settings.generalDefaultFolder")}
+            </div>
+            <p className="setting-desc">
+              {t("settings.generalDefaultFolderHint")}
+            </p>
+          </div>
+          <div className="setting-control">
+            <code
+              className="change-sub"
+              style={{ maxWidth: 260, display: "inline-block" }}
+              title={defaultFolder}
+            >
+              {defaultFolder}
+            </code>
+          </div>
+        </div>
+      </div>
+      <div className="setting-card">
+        <div className="setting-row">
+          <div>
+            <div className="setting-label">{t("settings.generalPlan")}</div>
+            <p className="setting-desc">{t("settings.generalPlanHint")}</p>
+          </div>
+          <div className="setting-control">
+            <Switch
+              checked={settings.planMode}
+              onChange={(planMode) => onSettings({ planMode })}
+              label={t("settings.generalPlan")}
+              hideLabel
+            />
+          </div>
+        </div>
+        <div className="setting-row">
+          <div>
+            <div className="setting-label">
+              {t("settings.generalCollapsed")}
+            </div>
+            <p className="setting-desc">
+              {t("settings.generalCollapsedHint")}
+            </p>
+          </div>
+          <div className="setting-control">
+            <Switch
+              checked={settings.sidebarCollapsed}
+              onChange={(sidebarCollapsed) =>
+                onSettings({ sidebarCollapsed })
+              }
+              label={t("settings.generalCollapsed")}
+              hideLabel
+            />
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function PrivacySection({
+  appData,
+  onDeleteAll,
+}: {
+  appData: string;
+  onDeleteAll: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <section className="setting-section">
+      <div className="settings-head">
+        <h1 className="settings-title">{t("settings.privacyTitle")}</h1>
+        <p className="settings-subtitle">{t("settings.privacySubtitle")}</p>
+      </div>
+      <div className="setting-card">
+        <div className="setting-row">
+          <div>
+            <div className="setting-label">{t("settings.privacyStorage")}</div>
+            <p className="setting-desc">{t("settings.privacyStorageHint")}</p>
+          </div>
+          <div className="setting-control">
+            <code
+              className="change-sub"
+              style={{ maxWidth: 260, display: "inline-block" }}
+              title={appData}
+            >
+              {appData}
+            </code>
+          </div>
+        </div>
+        <div className="setting-row">
+          <div>
+            <div className="setting-label">{t("settings.privacyKeys")}</div>
+            <p className="setting-desc">{t("settings.privacyKeysHint")}</p>
+          </div>
+        </div>
+        <div className="setting-row">
+          <div>
+            <div className="setting-label">{t("settings.privacyProjects")}</div>
+            <p className="setting-desc">{t("settings.privacyProjectsHint")}</p>
+          </div>
+        </div>
+        <div className="setting-row">
+          <div>
+            <div className="setting-label">{t("settings.privacyDelete")}</div>
+            <p className="setting-desc">{t("settings.privacyDeleteHint")}</p>
+          </div>
+          <div className="setting-control">
+            <Button variant="danger" onClick={onDeleteAll}>
+              <Trash2 size={13} style={{ marginRight: 6 }} />
+              {t("settings.deleteAll")}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function AppearanceSection({
   settings,
   onSettings,
@@ -307,7 +584,7 @@ function AppearanceSection({
   ];
   return (
     <section className="setting-section">
-      <div>
+      <div className="settings-head">
         <h1 className="settings-title">{t("settings.appearanceTitle")}</h1>
         <p className="settings-subtitle">{t("settings.appearanceSubtitle")}</p>
       </div>
@@ -378,7 +655,7 @@ function LanguageSection({
     options.find((option) => option.value === settings.language) ?? options[0];
   return (
     <section className="setting-section">
-      <div>
+      <div className="settings-head">
         <h1 className="settings-title">{t("settings.languageTitle")}</h1>
         <p className="settings-subtitle">{t("settings.languageSubtitle")}</p>
       </div>
@@ -439,7 +716,7 @@ function ChatsSection({
   const { t } = useI18n();
   return (
     <section className="setting-section">
-      <div>
+      <div className="settings-head">
         <h1 className="settings-title">{t("settings.chatsTitle")}</h1>
         <p className="settings-subtitle">{t("settings.chatsSubtitle")}</p>
       </div>
@@ -481,21 +758,27 @@ function ChatsSection({
 function ProvidersSection({
   providers,
   models,
+  searchProviders,
   onAddKey,
   onSelectModels,
   onAddCustom,
   onEditCustom,
   onRemoveCustom,
   onRemoveKey,
+  onConnectSearch,
+  onRemoveSearch,
 }: {
   providers: ProviderInfo[];
   models: ModelInfo[];
+  searchProviders: SearchProviderInfo[];
   onAddKey: (provider: ProviderInfo) => void;
   onSelectModels: (provider: ProviderInfo) => void;
   onAddCustom: () => void;
   onEditCustom: (provider: ProviderInfo) => void;
   onRemoveCustom: (provider: ProviderInfo) => void;
   onRemoveKey: (provider: ProviderInfo) => void;
+  onConnectSearch: (provider: SearchProviderInfo) => void;
+  onRemoveSearch: (provider: SearchProviderInfo) => void;
 }) {
   const { t } = useI18n();
   const builtins = providers.filter((provider) => provider.kind === "builtin");
@@ -572,7 +855,7 @@ function ProvidersSection({
 
   return (
     <section className="setting-section">
-      <div>
+      <div className="settings-head">
         <h1 className="settings-title">{t("settings.providersTitle")}</h1>
         <p className="settings-subtitle">{t("settings.providersSubtitle")}</p>
       </div>
@@ -597,6 +880,50 @@ function ProvidersSection({
           </span>
         </div>
       </div>
+      {searchProviders.length > 0 ? (
+        <>
+          <div className="settings-subhead">
+            <div className="setting-label">{t("settings.webSearch")}</div>
+            <p className="setting-desc">{t("settings.webSearchHint")}</p>
+          </div>
+          <div className="provider-list">
+            {searchProviders.map((provider) => (
+              <div className="provider-row" key={`search-${provider.id}`}>
+                <span className="provider-logo">
+                  {provider.name.slice(0, 2)}
+                </span>
+                <span className="provider-info">
+                  <span className="provider-name">{provider.name}</span>
+                  <span className="provider-sub">
+                    {provider.keyUrl.replace(/^https?:\/\//, "")}
+                  </span>
+                </span>
+                <span className="provider-actions">
+                  {provider.connected ? (
+                    <button
+                      type="button"
+                      className="connected-badge"
+                      title={t("settings.removeKey")}
+                      onClick={() => onRemoveSearch(provider)}
+                    >
+                      <span className="dot dot-green" />
+                      {t("settings.connected")}
+                    </button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => onConnectSearch(provider)}
+                    >
+                      {t("settings.addKey")}
+                    </Button>
+                  )}
+                </span>
+              </div>
+            ))}
+          </div>
+        </>
+      ) : null}
     </section>
   );
 }
@@ -669,6 +996,99 @@ function AddKeyModal({
               </a>
             </>
           ) : undefined
+        }
+      >
+        <Input
+          type="password"
+          autoFocus
+          value={key}
+          placeholder={t("settings.apiKeyPlaceholder")}
+          onChange={(event) => setKey(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") void save();
+          }}
+          spellCheck={false}
+        />
+      </Field>
+      <div className="modal-actions">
+        <Button variant="ghost" onClick={onClose}>
+          {t("common.cancel")}
+        </Button>
+        <Button
+          variant="primary"
+          loading={busy}
+          disabled={!key.trim()}
+          onClick={() => void save()}
+        >
+          {t("settings.saveKey")}
+        </Button>
+      </div>
+    </Modal>
+  );
+}
+
+function SearchKeyModal({
+  provider,
+  onClose,
+  onConnected,
+}: {
+  provider: SearchProviderInfo;
+  onClose: () => void;
+  onConnected: () => void;
+}) {
+  const { t } = useI18n();
+  const { notify } = useToast();
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const site = provider.keyUrl.replace(/^https?:\/\//, "");
+
+  const save = async () => {
+    if (!key.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.connectSearchProvider(provider.id, key.trim());
+      notify(t("settings.searchConnectedToast"), "success");
+      onConnected();
+    } catch (err) {
+      const parsed = toCommandError(err);
+      setError(
+        parsed.code === "invalid-key"
+          ? t("settings.searchKeyError")
+          : parsed.message,
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal open onClose={onClose} width={460} labelledBy="search-key-title">
+      <div className="modal-head">
+        <h2 className="modal-title" id="search-key-title">
+          {t("settings.addKeyTitle")} · {provider.name}
+        </h2>
+        <IconButton label={t("common.close")} onClick={onClose}>
+          <X size={15} />
+        </IconButton>
+      </div>
+      <Field
+        label={t("settings.apiKey")}
+        error={error}
+        hint={
+          <>
+            {t("settings.getKey", { site: "" })}
+            <a
+              href={provider.keyUrl}
+              onClick={(event) => {
+                event.preventDefault();
+                void openExternal(provider.keyUrl);
+              }}
+            >
+              {site}
+            </a>
+          </>
         }
       >
         <Input
@@ -1100,6 +1520,12 @@ function AboutSection({
       case "ready":
         return t("settings.readyToRestart");
       case "error":
+        if (updater.state.errorCode === "signature") {
+          return t("settings.updateSignatureError");
+        }
+        if (updater.state.errorCode === "busy") {
+          return t("settings.updateBusy");
+        }
         return t("settings.updateError");
       default:
         return "";
@@ -1124,7 +1550,7 @@ function AboutSection({
 
   return (
     <section className="setting-section">
-      <div>
+      <div className="settings-head">
         <h1 className="settings-title">{t("settings.aboutTitle")}</h1>
         <p className="settings-subtitle">{t("settings.aboutSubtitle")}</p>
       </div>
@@ -1141,7 +1567,14 @@ function AboutSection({
             )}
             style={
               updater.state.phase === "error"
-                ? { color: "var(--danger)" }
+                ? {
+                    color:
+                      updater.state.errorCode === "signature" ||
+                      updater.state.errorCode === "busy" ||
+                      updater.state.errorCode === "other"
+                        ? "var(--danger)"
+                        : "var(--text-muted)",
+                  }
                 : undefined
             }
           >
@@ -1185,12 +1618,12 @@ function AboutSection({
         </div>
       </div>
       {!updater.configured ? (
-        <p className="field-hint" style={{ marginTop: -8 }}>
+        <p className="field-hint" style={{ marginTop: 10 }}>
           <CircleAlert size={12} style={{ verticalAlign: -2, marginRight: 4 }} />
           {t("settings.updateNotConfigured")}
         </p>
       ) : null}
-      <div className="setting-card">
+      <div className="setting-card setting-card-switch">
         <Switch
           checked={settings.autoUpdate}
           onChange={(checked) => onSettings({ autoUpdate: checked })}
@@ -1199,13 +1632,6 @@ function AboutSection({
         <p className="setting-desc" style={{ marginTop: 6 }}>
           {t("settings.autoUpdateHint")}
         </p>
-        {["available", "downloading", "ready"].includes(updater.state.phase) &&
-        updater.state.notes ? (
-          <div className="release-notes">
-            <SectionLabel>{t("settings.releaseNotes")}</SectionLabel>
-            <Markdown>{updater.state.notes}</Markdown>
-          </div>
-        ) : null}
       </div>
 
       <div className="about-card">
@@ -1225,6 +1651,14 @@ function AboutSection({
             {t("settings.os")}: {appInfo.os} · {t("settings.webview")}:{" "}
             {appInfo.webview}
           </div>
+          <button
+            type="button"
+            className="about-source-link"
+            title={appInfo.sourceUrl}
+            onClick={() => void openExternal(appInfo.sourceUrl)}
+          >
+            {appInfo.sourceUrl.replace(/^https?:\/\//, "")}
+          </button>
           <div className="about-links">
             <Button
               size="sm"
@@ -1243,6 +1677,15 @@ function AboutSection({
             </Button>
           </div>
         </div>
+      </div>
+
+      <div className="release-notes about-notes">
+        <SectionLabel>{t("settings.releaseNotes")}</SectionLabel>
+        {updater.state.notes ? (
+          <Markdown>{updater.state.notes}</Markdown>
+        ) : (
+          <p className="setting-desc">{t("settings.noReleaseNotes")}</p>
+        )}
       </div>
     </section>
   );

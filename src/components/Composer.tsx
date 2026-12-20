@@ -13,14 +13,15 @@ import {
   Archive,
   ArrowUp,
   Check,
+  ChevronRight,
   Cpu,
   Download,
   Eraser,
   FileText,
   FolderOpen,
-  Gauge,
   Image as ImageIcon,
   ListTodo,
+  Monitor,
   Paperclip,
   Plus,
   Search,
@@ -49,7 +50,7 @@ import {
   fuzzyMatch,
   relativePath,
 } from "../lib/utils";
-import { MenuItem, Popover, SectionLabel } from "./ui";
+import { ConfirmDialog, MenuItem, Popover, SectionLabel } from "./ui";
 
 export type ComposerHandle = {
   focus: () => void;
@@ -125,6 +126,110 @@ function readImage(file: File): Promise<InlineImage | null> {
     reader.onerror = () => resolve(null);
     reader.readAsDataURL(file);
   });
+}
+
+function EffortSlider({
+  levels,
+  value,
+  labelFor,
+  onChange,
+}: {
+  levels: string[];
+  value: string;
+  labelFor: (level: string) => string;
+  onChange: (level: string) => void;
+}) {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const count = levels.length;
+  const last = Math.max(1, count - 1);
+  const index = Math.max(0, levels.indexOf(value));
+  const activeIndex = count <= 1 ? 0 : index;
+  const ratio = count <= 1 ? 1 : activeIndex / last;
+  const percent = (ratio * 100).toFixed(2);
+  const offset = (ratio * 26).toFixed(2);
+  const stopPosition = (position: number) => {
+    const value = count <= 1 ? 1 : position / last;
+    return {
+      left: `calc(13px + ${(value * 100).toFixed(2)}% - ${(value * 26).toFixed(2)}px)`,
+    };
+  };
+
+  const pick = (clientX: number) => {
+    const rect = trackRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || count <= 1) return;
+    const usable = Math.max(1, rect.width - 26);
+    const raw = (clientX - rect.left - 13) / usable;
+    const next = Math.max(0, Math.min(last, Math.round(raw * last)));
+    if (levels[next] && levels[next] !== value) onChange(levels[next]);
+  };
+
+  return (
+    <div
+      ref={trackRef}
+      className="effort-slider"
+      role="slider"
+      tabIndex={0}
+      aria-label={labelFor(value)}
+      aria-valuemin={0}
+      aria-valuemax={last}
+      aria-valuenow={activeIndex}
+      aria-valuetext={labelFor(value)}
+      onPointerDown={(event) => {
+        event.currentTarget.focus();
+        event.currentTarget.setPointerCapture(event.pointerId);
+        pick(event.clientX);
+      }}
+      onPointerMove={(event) => {
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+          pick(event.clientX);
+        }
+      }}
+      onPointerUp={(event) => {
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+          event.currentTarget.releasePointerCapture(event.pointerId);
+        }
+      }}
+      onKeyDown={(event) => {
+        let next = activeIndex;
+        if (event.key === "ArrowLeft" || event.key === "ArrowDown") {
+          next = Math.max(0, activeIndex - 1);
+        } else if (event.key === "ArrowRight" || event.key === "ArrowUp") {
+          next = Math.min(last, activeIndex + 1);
+        } else if (event.key === "Home") {
+          next = 0;
+        } else if (event.key === "End") {
+          next = last;
+        } else {
+          return;
+        }
+        event.preventDefault();
+        if (levels[next] && levels[next] !== value) onChange(levels[next]);
+      }}
+    >
+      <div className="effort-slider-track">
+        <div
+          className="effort-slider-fill"
+          style={{ width: `calc(13px + ${percent}% - ${offset}px)` }}
+        />
+        {levels.map((level, position) => (
+          <span
+            key={level}
+            className={cn(
+              "effort-slider-dot",
+              position <= activeIndex && "is-filled",
+            )}
+            style={stopPosition(position)}
+          />
+        ))}
+        <span
+          className="effort-slider-thumb"
+          style={{
+            left: `calc(13px + ${percent}% - ${offset}px)`,
+          }}
+        />
+      </div>
+    </div>
+  );
 }
 
 function mentionAt(value: string, caret: number) {
@@ -212,6 +317,7 @@ export const Composer = forwardRef<
   const [effortOpen, setEffortOpen] = useState(false);
   const [permissionOpen, setPermissionOpen] = useState(false);
   const [folderOpen, setFolderOpen] = useState(false);
+  const [confirmFullAccess, setConfirmFullAccess] = useState(false);
   const [fileResults, setFileResults] = useState<FileItem[]>([]);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileIndex, setFileIndex] = useState(0);
@@ -317,6 +423,7 @@ export const Composer = forwardRef<
       });
     },
     openModels: () => {
+      setEffortOpen(false);
       setModelOpen(true);
       setModelSearch("");
     },
@@ -349,6 +456,7 @@ export const Composer = forwardRef<
     setCaret(0);
     setDismissed(true);
     if (name === "model") {
+      setEffortOpen(false);
       setModelOpen(true);
       setModelSearch("");
       return;
@@ -422,6 +530,14 @@ export const Composer = forwardRef<
   };
 
   const addImagesFromFiles = async (files: File[]) => {
+    if (!selected) {
+      notify(t("errors.noModel"), "error");
+      return;
+    }
+    if (!selected.supportsVision) {
+      notify(t("chat.visionUnsupported"), "error");
+      return;
+    }
     const next: InlineImage[] = [];
     for (const file of files) {
       if (!file.type.startsWith("image/")) {
@@ -457,6 +573,10 @@ export const Composer = forwardRef<
   };
 
   const addAttachments = async () => {
+    if (!selected) {
+      notify(t("errors.noModel"), "error");
+      return;
+    }
     try {
       const paths = await pickFiles(t("chat.attachFiles"));
       if (!paths.length) return;
@@ -632,7 +752,7 @@ export const Composer = forwardRef<
         ) : null}
 
         <div
-          className={cn("composer", dragging && "is-dragging")}
+          className={cn("composer-stack", dragging && "is-dragging")}
           onDragEnter={(event) => {
             event.preventDefault();
             setDragging(true);
@@ -649,6 +769,92 @@ export const Composer = forwardRef<
           }}
           onDrop={(event) => void handleDrop(event)}
         >
+          <div className="composer-context">
+            <span className="composer-env" title={t("chat.thisComputerHint")}>
+              <Monitor size={15} />
+              <span>{t("chat.thisComputer")}</span>
+            </span>
+            <Popover
+              open={folderOpen}
+              onClose={() => setFolderOpen(false)}
+              side="top"
+              align="start"
+              width={300}
+              trigger={
+                <button
+                  type="button"
+                  className={cn("composer-project-btn", folderOpen && "is-active")}
+                  onClick={() => setFolderOpen((open) => !open)}
+                  title={t("chat.folderMenu")}
+                >
+                  <FolderOpen size={15} />
+                  <span>{t("chat.chooseProject")}</span>
+                </button>
+              }
+            >
+              <div className="folder-menu" style={{ minWidth: 260 }}>
+                <button
+                  type="button"
+                  className={cn(
+                    "folder-item",
+                    !recentFolders.includes(folder) &&
+                      folder !== defaultFolder &&
+                      "is-selected",
+                  )}
+                  onClick={() => {
+                    setFolderOpen(false);
+                    void pickAndSet();
+                  }}
+                >
+                  <strong>{t("chat.openFolder")}</strong>
+                  <span className="folder-item-path">
+                    {t("chat.folderPickerTitle")}
+                  </span>
+                </button>
+                <div className="menu-separator" />
+                <button
+                  type="button"
+                  className={cn("folder-item", isDefaultFolder && "is-selected")}
+                  onClick={() => {
+                    setFolderOpen(false);
+                    onPickFolder(null);
+                  }}
+                >
+                  <strong>{t("chat.defaultProject")}</strong>
+                  <span className="folder-item-path">{defaultFolderLabel}</span>
+                </button>
+                {recentFolders.length > 0 ? (
+                  <>
+                    <div className="menu-separator" />
+                    <SectionLabel>{t("chat.recentFolders")}</SectionLabel>
+                    {recentFolders.slice(0, 5).map((recent) => (
+                      <button
+                        key={recent}
+                        type="button"
+                        className={cn(
+                          "folder-item",
+                          recent === folder && "is-selected",
+                        )}
+                        onClick={() => {
+                          setFolderOpen(false);
+                          onPickFolder(recent);
+                        }}
+                      >
+                        <span className="folder-item-path" title={recent}>
+                          {recent}
+                        </span>
+                      </button>
+                    ))}
+                  </>
+                ) : null}
+              </div>
+            </Popover>
+            <span className="composer-folder" title={folder}>
+              {folderLabel}
+            </span>
+          </div>
+
+          <div className={cn("composer", dragging && "is-dragging")}>
           {attachments.length || images.length ? (
             <div className="composer-attachments">
               {attachments.map((attachment) => (
@@ -714,220 +920,13 @@ export const Composer = forwardRef<
           <div className="composer-controls">
             <button
               type="button"
-              className="icon-btn"
+              className="composer-attach"
               aria-label={t("chat.attachFiles")}
               title={t("chat.attachFiles")}
+              disabled={!selected}
               onClick={() => void addAttachments()}
             >
-              <Paperclip size={15} />
-            </button>
-
-            <Popover
-              open={folderOpen}
-              onClose={() => setFolderOpen(false)}
-              side="top"
-              align="start"
-              width={300}
-              trigger={
-                <button
-                  type="button"
-                  className={cn("chip", folderOpen && "is-active")}
-                  onClick={() => setFolderOpen((open) => !open)}
-                  title={t("chat.folderMenu")}
-                >
-                  <FolderOpen size={13} />
-                  <span className="chip-label" title={folderLabel}>
-                    {folderLabel}
-                  </span>
-                </button>
-              }
-            >
-              <div className="folder-menu" style={{ minWidth: 260 }}>
-                <button
-                  type="button"
-                  className={cn("folder-item", !recentFolders.includes(folder) && folder !== defaultFolder && "is-selected")}
-                  onClick={() => {
-                    setFolderOpen(false);
-                    void pickAndSet();
-                  }}
-                >
-                  <strong>{t("chat.openFolder")}</strong>
-                  <span className="folder-item-path">{t("chat.folderPickerTitle")}</span>
-                </button>
-                <div className="menu-separator" />
-                <button
-                  type="button"
-                  className={cn("folder-item", isDefaultFolder && "is-selected")}
-                  onClick={() => {
-                    setFolderOpen(false);
-                    onPickFolder(null);
-                  }}
-                >
-                  <strong>{t("chat.defaultProject")}</strong>
-                  <span className="folder-item-path">{defaultFolderLabel}</span>
-                </button>
-                {recentFolders.length > 0 ? (
-                  <>
-                    <div className="menu-separator" />
-                    <SectionLabel>{t("chat.recentFolders")}</SectionLabel>
-                    {recentFolders.slice(0, 5).map((recent) => (
-                      <button
-                        key={recent}
-                        type="button"
-                        className={cn("folder-item", recent === folder && "is-selected")}
-                        onClick={() => {
-                          setFolderOpen(false);
-                          onPickFolder(recent);
-                        }}
-                      >
-                        <span className="folder-item-path" title={recent}>
-                          {recent}
-                        </span>
-                      </button>
-                    ))}
-                  </>
-                ) : null}
-              </div>
-            </Popover>
-
-            <Popover
-              open={modelOpen}
-              onClose={() => setModelOpen(false)}
-              side="top"
-              align="start"
-              width={340}
-              trigger={
-                <button
-                  type="button"
-                  className={cn("chip", modelOpen && "is-active")}
-                  onClick={() => {
-                    setModelOpen((open) => !open);
-                    setModelSearch("");
-                  }}
-                  title={t("chat.modelMenu")}
-                >
-                  <Cpu size={13} />
-                  <span className="chip-label">
-                    {selected
-                      ? selected.name
-                      : models.length
-                        ? t("chat.selectModel")
-                        : t("chat.noModels")}
-                  </span>
-                </button>
-              }
-            >
-              <div style={{ padding: "2px 4px 6px" }}>
-                <div className="search-box" style={{ margin: 0 }}>
-                  <Search size={13} />
-                  <input
-                    value={modelSearch}
-                    onChange={(event) => setModelSearch(event.target.value)}
-                    placeholder={t("chat.searchModels")}
-                    aria-label={t("chat.searchModels")}
-                    autoFocus
-                  />
-                </div>
-              </div>
-              <div className="model-menu">
-                {filteredModels.length === 0 ? (
-                  <div className="mention-footer">
-                    {models.length === 0
-                      ? t("chat.noModelsHint")
-                      : t("common.noResults")}
-                  </div>
-                ) : (
-                  filteredModels.map(([provider, items]) => (
-                    <div key={provider}>
-                      <div className="model-provider-label">{provider}</div>
-                      {items.map((model) => (
-                        <button
-                          key={`${model.providerId}:${model.id}`}
-                          type="button"
-                          className="model-item"
-                          title={model.id}
-                          onClick={() => {
-                            onSelectModel(model);
-                            setModelOpen(false);
-                            setModelSearch("");
-                          }}
-                        >
-                          <span className="model-item-name">{model.name}</span>
-                          {model.contextWindow ? (
-                            <span
-                              style={{
-                                color: "var(--text-faint)",
-                                fontSize: 10,
-                                fontVariantNumeric: "tabular-nums",
-                              }}
-                            >
-                              {formatTokens(model.contextWindow)}
-                            </span>
-                          ) : null}
-                          {selected?.id === model.id &&
-                          selected?.providerId === model.providerId ? (
-                            <Check size={13} className="check" />
-                          ) : null}
-                        </button>
-                      ))}
-                    </div>
-                  ))
-                )}
-              </div>
-            </Popover>
-
-            {selected?.supportsEffort ? (
-              <Popover
-                open={effortOpen}
-                onClose={() => setEffortOpen(false)}
-                side="top"
-                align="start"
-                width={180}
-                trigger={
-                  <button
-                    type="button"
-                    className={cn("chip", effortOpen && "is-active")}
-                    onClick={() => setEffortOpen((open) => !open)}
-                    title={t("chat.effort")}
-                  >
-                    <Gauge size={13} />
-                    <span>{effortLabel(currentEffort)}</span>
-                  </button>
-                }
-              >
-                <SectionLabel>{t("chat.effort")}</SectionLabel>
-                {(selected.effortLevels.length
-                  ? selected.effortLevels
-                  : ["low", "medium", "high"]
-                ).map((level) => (
-                  <MenuItem
-                    key={level}
-                    selected={level === currentEffort}
-                    onClick={() => {
-                      onSetEffort(level);
-                      setEffortOpen(false);
-                    }}
-                  >
-                    {effortLabel(level)}
-                  </MenuItem>
-                ))}
-              </Popover>
-            ) : (
-              <span className="chip" title={t("chat.effort")}>
-                <Gauge size={13} />
-                <span>{t("chat.fixedLow")}</span>
-              </span>
-            )}
-
-            <button
-              type="button"
-              className={cn("chip", planMode && "plan")}
-              onClick={onTogglePlan}
-              title={t("chat.planHint")}
-              aria-pressed={planMode}
-            >
-              <ListTodo size={13} />
-              <span>{t("chat.planMode")}</span>
+              <Plus size={19} strokeWidth={1.9} />
             </button>
 
             <Popover
@@ -935,33 +934,34 @@ export const Composer = forwardRef<
               onClose={() => setPermissionOpen(false)}
               side="top"
               align="start"
-              width={250}
+              width={320}
               trigger={
                 <button
                   type="button"
                   className={cn(
-                    "chip",
+                    "composer-text-btn",
                     permissionOpen && "is-active",
-                    permissionMode === "full" && "warn",
+                    permissionMode === "full" && "is-warn",
                   )}
                   onClick={() => setPermissionOpen((open) => !open)}
                   title={t("permission.title")}
                 >
                   {permissionMode === "full" ? (
-                    <ShieldAlert size={13} />
-                  ) : (
-                    <Shield size={13} />
-                  )}
+                    <ShieldAlert size={14} />
+                  ) : null}
                   <span>
                     {permissionMode === "full"
                       ? t("chat.fullBadge")
-                      : t("chat.askBadge")}
+                      : permissionMode === "approve"
+                        ? t("chat.approveBadge")
+                        : t("chat.askBadge")}
                   </span>
                 </button>
               }
             >
               <MenuItem
                 icon={<Shield size={14} />}
+                description={t("chat.permissionAskDesc")}
                 selected={permissionMode === "ask"}
                 onClick={() => {
                   onSetPermission("ask");
@@ -971,16 +971,42 @@ export const Composer = forwardRef<
                 {t("chat.permissionAsk")}
               </MenuItem>
               <MenuItem
+                icon={<Shield size={14} />}
+                description={t("chat.permissionApproveDesc")}
+                selected={permissionMode === "approve"}
+                onClick={() => {
+                  onSetPermission("approve");
+                  setPermissionOpen(false);
+                }}
+              >
+                {t("chat.permissionApprove")}
+              </MenuItem>
+              <MenuItem
                 icon={<ShieldAlert size={14} />}
+                description={t("chat.permissionFullDesc")}
                 selected={permissionMode === "full"}
                 onClick={() => {
-                  onSetPermission("full");
                   setPermissionOpen(false);
+                  if (permissionMode !== "full") setConfirmFullAccess(true);
                 }}
               >
                 {t("chat.permissionFull")}
               </MenuItem>
             </Popover>
+
+            <button
+              type="button"
+              className={cn(
+                "composer-text-btn composer-plan-btn",
+                planMode && "is-plan",
+              )}
+              onClick={onTogglePlan}
+              title={t("chat.planHint")}
+              aria-pressed={planMode}
+            >
+              <ListTodo size={14} />
+              <span>{t("chat.planMode")}</span>
+            </button>
 
             <div className="composer-right">
               {usage && contextWindow ? (
@@ -1022,6 +1048,173 @@ export const Composer = forwardRef<
                   {formatTokens(used)}
                 </span>
               ) : null}
+
+              <Popover
+                open={modelOpen || effortOpen}
+                onClose={() => {
+                  setModelOpen(false);
+                  setEffortOpen(false);
+                }}
+                side="top"
+                align="end"
+                width={254}
+                className={cn(
+                  "composer-popover",
+                  effortOpen ? "effort-pop" : "model-pop",
+                )}
+                trigger={
+                  <div
+                    className={cn(
+                      "model-effort-pill",
+                      (modelOpen || effortOpen) && "is-active",
+                    )}
+                  >
+                    <button
+                      type="button"
+                      className="model-pill-name"
+                      title={t("chat.modelMenu")}
+                      onClick={() => {
+                        setEffortOpen(false);
+                        setModelOpen((open) => !open);
+                        if (!modelOpen) setModelSearch("");
+                      }}
+                    >
+                      {selected
+                        ? selected.name
+                        : models.length
+                          ? t("chat.selectModel")
+                          : t("chat.noModels")}
+                    </button>
+                    {selected?.supportsEffort &&
+                    selected.effortLevels.length > 0 ? (
+                      <button
+                        type="button"
+                        className="model-pill-effort"
+                        title={t("chat.effort")}
+                        onClick={() => {
+                          setModelOpen(false);
+                          setEffortOpen((open) => !open);
+                        }}
+                      >
+                        {effortLabel(currentEffort)}
+                      </button>
+                    ) : selected ? (
+                      <span
+                        className="model-pill-effort is-disabled"
+                        title={t("chat.effortUnsupported")}
+                        aria-disabled="true"
+                      >
+                        {t("chat.fixedLow")}
+                      </span>
+                    ) : null}
+                  </div>
+                }
+              >
+                {effortOpen &&
+                selected?.supportsEffort &&
+                selected.effortLevels.length > 0 ? (
+                  <div className="effort-popover">
+                    <div className="effort-popover-value">
+                      {effortLabel(currentEffort)}
+                    </div>
+                    <button
+                      type="button"
+                      className="effort-popover-model"
+                      onClick={() => {
+                        setEffortOpen(false);
+                        setModelOpen(true);
+                        setModelSearch("");
+                      }}
+                    >
+                      <span>{selected.name}</span>
+                      <ChevronRight size={12} />
+                    </button>
+                    <EffortSlider
+                      levels={selected.effortLevels}
+                      value={currentEffort}
+                      labelFor={effortLabel}
+                      onChange={onSetEffort}
+                    />
+                  </div>
+                ) : (
+                  <div className="model-picker">
+                    <div className="model-picker-title">
+                      {t("chat.selectModel")}
+                    </div>
+                    <div className="model-picker-search">
+                      <Search size={13} />
+                      <input
+                        value={modelSearch}
+                        onChange={(event) => setModelSearch(event.target.value)}
+                        placeholder={t("chat.searchModels")}
+                        aria-label={t("chat.searchModels")}
+                        autoFocus
+                      />
+                    </div>
+                    <div className="model-menu">
+                      {filteredModels.length === 0 ? (
+                        <div className="model-picker-empty">
+                          {models.length === 0
+                            ? t("chat.noModelsHint")
+                            : t("common.noResults")}
+                        </div>
+                      ) : (
+                        filteredModels.map(([provider, items]) => (
+                          <div key={provider} role="group" aria-label={provider}>
+                            <div className="model-provider-label">{provider}</div>
+                            {items.map((model) => {
+                              const isSelected =
+                                selected?.id === model.id &&
+                                selected?.providerId === model.providerId;
+                              return (
+                                <button
+                                  key={`${model.providerId}:${model.id}`}
+                                  type="button"
+                                  className={cn(
+                                    "model-item",
+                                    isSelected && "is-selected",
+                                  )}
+                                  title={model.id}
+                                  aria-pressed={isSelected}
+                                  onClick={() => {
+                                    onSelectModel(model);
+                                    setModelOpen(false);
+                                    setEffortOpen(false);
+                                    setModelSearch("");
+                                  }}
+                                >
+                                  <span className="model-item-name">
+                                    {model.name}
+                                  </span>
+                                  {isSelected ? (
+                                    <Check size={16} className="check" />
+                                  ) : null}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    <div className="model-picker-footer">
+                      <button
+                        type="button"
+                        className="model-picker-connect"
+                        onClick={() => {
+                          setModelOpen(false);
+                          setEffortOpen(false);
+                          setModelSearch("");
+                          onOpenSettings();
+                        }}
+                      >
+                        <Settings size={14} />
+                        <span>{t("chat.connectProvider")}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </Popover>
+
               {sending ? (
                 <button
                   type="button"
@@ -1045,16 +1238,27 @@ export const Composer = forwardRef<
                   aria-label={t("chat.sendHint")}
                   title={t("chat.sendHint")}
                 >
-                  <ArrowUp size={16} strokeWidth={2.2} />
+                  <ArrowUp size={16} strokeWidth={2.3} />
                 </button>
               )}
             </div>
           </div>
+          </div>
         </div>
-        <div className="composer-hint">
-          {dragging ? <span>{t("chat.dropImages")}</span> : t("chat.sendHint")}
-        </div>
+        {dragging ? (
+          <div className="composer-hint">{t("chat.dropImages")}</div>
+        ) : null}
       </div>
+      <ConfirmDialog
+        open={confirmFullAccess}
+        title={t("permission.fullConfirmTitle")}
+        body={t("permission.fullConfirmBody")}
+        confirmLabel={t("permission.fullConfirmEnable")}
+        cancelLabel={t("common.cancel")}
+        danger
+        onConfirm={() => onSetPermission("full")}
+        onClose={() => setConfirmFullAccess(false)}
+      />
     </div>
   );
 });

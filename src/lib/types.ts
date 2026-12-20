@@ -1,7 +1,7 @@
 export type Theme = "system" | "dark" | "light";
 export type Accent = "default" | "blue" | "purple" | "red" | "white";
 export type Language = "default" | "en-US" | "pt-BR" | "es-ES";
-export type PermissionMode = "ask" | "full";
+export type PermissionMode = "ask" | "approve" | "full";
 export type PanelTab = "todo" | "browser" | "changes" | "terminal";
 
 export interface AppSettings {
@@ -30,6 +30,13 @@ export interface ProviderInfo {
   keyUrl: string | null;
   connected: boolean;
   modelCount: number;
+}
+
+export interface SearchProviderInfo {
+  id: string;
+  name: string;
+  keyUrl: string;
+  connected: boolean;
 }
 
 export interface ModelInfo {
@@ -82,7 +89,6 @@ export interface ChangeEntry {
 
 export type Block =
   | { type: "text"; text: string }
-  | { type: "reasoning"; text: string; durationMs?: number }
   | { type: "plan"; text: string }
   | {
       type: "tool";
@@ -153,6 +159,7 @@ export interface Bootstrap {
   app: AppInfo;
   defaultFolder: string;
   documentsProject: string;
+  documentsProjectCreated: boolean;
   appData: string;
   promptPath: string;
   fluxMdLoaded: boolean;

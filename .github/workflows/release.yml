@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   release:
-    if: ${{ !contains(github.event.head_commit.message, '[skip release]') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message || '', '[skip release]') }}
     runs-on: windows-latest
     env:
       FLUX_SOURCE_URL: https://github.com/${{ github.repository }}
@@ -42,11 +42,30 @@ jobs:
         with:
           workspaces: src-tauri -> target
 
-      - name: Verify the updater signing key
+      - name: Verify the configured remote and signing secrets
         shell: pwsh
         run: |
+          $origin = (& git remote get-url origin 2>$null)
+          if ($LASTEXITCODE -ne 0 -or -not $origin) {
+            throw "The checkout has no configured origin remote; refusing to publish."
+          }
+          $normalizedOrigin = $origin.Trim()
+          if ($normalizedOrigin -match '^git@([^:]+):(.+)$') {
+            $normalizedOrigin = "https://$($Matches[1])/$($Matches[2])"
+          }
+          $normalizedOrigin = $normalizedOrigin -replace '\.git$', ''
+          $normalizedOrigin = $normalizedOrigin.TrimEnd('/')
+          if ($env:FLUX_SOURCE_URL -match 'OWNER|REPO' -or $env:FLUX_SOURCE_URL -notmatch '^https://github\.com/[^/]+/[^/]+$') {
+            throw "FLUX_SOURCE_URL is not the configured GitHub repository remote."
+          }
+          if ($normalizedOrigin -ne $env:FLUX_SOURCE_URL.TrimEnd('/')) {
+            throw "FLUX_SOURCE_URL ($env:FLUX_SOURCE_URL) does not match the checkout's configured origin remote ($normalizedOrigin); refusing to publish."
+          }
           if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
-            throw "TAURI_SIGNING_PRIVATE_KEY is not configured. Generate a Tauri signing key and add it as a repository secret."
+            throw "TAURI_SIGNING_PRIVATE_KEY is not configured. Add the Tauri updater signing key as a repository secret; refusing to publish an unsigned release."
+          }
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
+            throw "TAURI_SIGNING_PRIVATE_KEY_PASSWORD is not configured. Add the signing key password as a repository secret; refusing to publish."
           }
 
       - name: Compute the release version
@@ -73,8 +92,8 @@ jobs:
             $range = "HEAD"
           }
           $lines = & git log $range --pretty=format:"- %s" --no-merges
-          if (-not $lines) { $lines = @("- Flux Code release") }
-          $lines = $lines | Where-Object { $_ -notmatch '\[skip release\]' }
+          $lines = @($lines | Where-Object { $_ -and $_ -notmatch '\[skip release\]' })
+          if ($lines.Count -eq 0) { $lines = @("- Flux Code release") }
           $notes = "## Flux Code ${{ steps.version.outputs.version }}`n`n" + ($lines -join "`n")
           [System.IO.File]::WriteAllText("release-notes.md", $notes, (New-Object System.Text.UTF8Encoding($false)))
           Get-Content release-notes.md
@@ -95,18 +114,43 @@ jobs:
       - name: Verify the release assets
         shell: pwsh
         run: |
+          $version = "${{ steps.version.outputs.version }}"
           $required = @(
-            "dist/Flux.exe",
-            "dist/Installer.exe",
-            "dist/Installer.exe.sig",
-            "dist/latest.json"
+            "release/fluxcode.exe",
+            "release/fluxinstaller.exe",
+            "release/fluxinstaller.exe.sig",
+            "release/latest.json",
+            "release/SHA256SUMS.txt"
           )
           foreach ($file in $required) {
             if (-not (Test-Path $file)) { throw "Missing release asset: $file" }
+            if ((Get-Item $file).Length -le 0) { throw "Release asset is empty: $file" }
           }
-          $manifest = Get-Content dist/latest.json -Raw | ConvertFrom-Json
-          if ($manifest.version -ne "${{ steps.version.outputs.version }}") {
+          foreach ($obsolete in @("release/Flux.exe", "release/Installer.exe", "release/Installer.exe.sig")) {
+            if (Test-Path $obsolete) { throw "Obsolete release asset was produced: $obsolete" }
+          }
+          foreach ($exe in @("release/fluxcode.exe", "release/fluxinstaller.exe")) {
+            $stream = [System.IO.File]::OpenRead($exe)
+            try {
+              $magic = New-Object byte[] 2
+              [void]$stream.Read($magic, 0, 2)
+            } finally {
+              $stream.Dispose()
+            }
+            if ($magic[0] -ne 0x4D -or $magic[1] -ne 0x5A) { throw "$exe is not a Windows executable." }
+            $info = (Get-Item $exe).VersionInfo
+            if ($info.ProductName -ne "Flux Code") { throw "$exe has unexpected ProductName '$($info.ProductName)'." }
+            if ($info.FileVersion -notlike "$version*") { throw "$exe has unexpected FileVersion '$($info.FileVersion)'." }
+          }
+          $manifest = Get-Content release/latest.json -Raw | ConvertFrom-Json
+          if ($manifest.version -ne $version) {
             throw "latest.json has the wrong version."
+          }
+          $platform = $manifest.platforms.'windows-x86_64'
+          if (-not $platform.signature) { throw "latest.json is missing the Windows signature." }
+          $expectedUrl = "$($env:FLUX_RELEASE_BASE_URL.TrimEnd('/'))/fluxinstaller.exe"
+          if ($platform.url -ne $expectedUrl) {
+            throw "latest.json points to '$($platform.url)' instead of '$expectedUrl'."
           }
 
       - name: Create the GitHub release
@@ -122,10 +166,11 @@ jobs:
             & git push origin "$tag"
           }
           & gh release create $tag `
-            "dist/Flux.exe" `
-            "dist/Installer.exe" `
-            "dist/Installer.exe.sig" `
-            "dist/latest.json" `
+            "release/fluxcode.exe" `
+            "release/fluxinstaller.exe" `
+            "release/fluxinstaller.exe.sig" `
+            "release/latest.json" `
+            "release/SHA256SUMS.txt" `
             --title "Flux Code ${{ steps.version.outputs.version }}" `
             --notes-file release-notes.md `
             --latest

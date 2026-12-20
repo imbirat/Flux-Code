@@ -6,7 +6,7 @@ fn default_theme() -> String {
     "system".into()
 }
 fn default_accent() -> String {
-    "default".into()
+    "blue".into()
 }
 fn default_language() -> String {
     "default".into()
@@ -78,6 +78,15 @@ pub struct ProviderInfo {
     pub key_url: Option<String>,
     pub connected: bool,
     pub model_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchProviderInfo {
+    pub id: String,
+    pub name: String,
+    pub key_url: String,
+    pub connected: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,6 +211,7 @@ pub struct Bootstrap {
     pub app: AppInfo,
     pub default_folder: String,
     pub documents_project: String,
+    pub documents_project_created: bool,
     pub app_data: String,
     pub prompt_path: String,
     pub flux_md_loaded: bool,

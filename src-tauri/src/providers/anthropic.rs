@@ -88,45 +88,7 @@ impl ProviderAdapter for AnthropicAdapter {
         tx: mpsc::UnboundedSender<ProviderEvent>,
         cancel: CancellationToken,
     ) -> AppResult<()> {
-        let budget = request
-            .effort
-            .as_deref()
-            .filter(|e| !matches!(*e, "none" | "off"))
-            .map(|effort| match effort {
-                "minimal" => 1024u32,
-                "low" => 4096,
-                "medium" => 8192,
-                "high" => 16384,
-                _ => 0,
-            })
-            .filter(|budget| *budget > 0);
-        let max_tokens = budget.map(|b| (b + 16384).max(32000)).unwrap_or(8192);
-        let mut body = json!({
-            "model": request.model,
-            "max_tokens": max_tokens,
-            "system": request.system,
-            "messages": anthropic_messages(&request),
-            "stream": true,
-        });
-        if let Some(budget) = budget {
-            body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget });
-        }
-        if !request.tools.is_empty() {
-            body["tools"] = Value::Array(
-                request
-                    .tools
-                    .iter()
-                    .map(|tool| {
-                        json!({
-                            "name": tool.name,
-                            "description": tool.description,
-                            "input_schema": tool.parameters,
-                        })
-                    })
-                    .collect(),
-            );
-            body["tool_choice"] = json!({ "type": "auto" });
-        }
+        let body = anthropic_request_body(&request);
 
         let url = format!("{}/messages", config.base_url.trim_end_matches('/'));
         let headers = vec![
@@ -371,6 +333,53 @@ struct BlockAccum {
     arguments: String,
 }
 
+fn anthropic_thinking_budget(effort: Option<&str>) -> Option<u32> {
+    match effort? {
+        "minimal" => Some(1024),
+        "low" => Some(4096),
+        "medium" => Some(8192),
+        "high" => Some(16384),
+        "xhigh" => Some(24576),
+        "max" => Some(32768),
+        _ => None,
+    }
+}
+
+fn anthropic_request_body(request: &ChatRequest) -> Value {
+    let effort = effective_effort(request);
+    let budget = anthropic_thinking_budget(effort.as_deref());
+    let max_tokens = budget
+        .map(|budget| (budget + 16384).max(32000))
+        .unwrap_or(8192);
+    let mut body = json!({
+        "model": request.model,
+        "max_tokens": max_tokens,
+        "system": request.system,
+        "messages": anthropic_messages(request),
+        "stream": true,
+    });
+    if let Some(budget) = budget {
+        body["thinking"] = json!({ "type": "enabled", "budget_tokens": budget });
+    }
+    if !request.tools.is_empty() {
+        body["tools"] = Value::Array(
+            request
+                .tools
+                .iter()
+                .map(|tool| {
+                    json!({
+                        "name": tool.name,
+                        "description": tool.description,
+                        "input_schema": tool.parameters,
+                    })
+                })
+                .collect(),
+        );
+        body["tool_choice"] = json!({ "type": "auto" });
+    }
+    body
+}
+
 fn anthropic_messages(request: &ChatRequest) -> Value {
     let mut messages = Vec::new();
     for message in &request.messages {
@@ -430,4 +439,205 @@ fn anthropic_messages(request: &ChatRequest) -> Value {
         }
     }
     Value::Array(messages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::sse::SseDecoder;
+    use crate::providers::{ChatMessage, ChatPart, ChatRole, ToolDefinition};
+
+    struct Parsed {
+        events: Vec<ProviderEvent>,
+        usage_seen: bool,
+        finish: String,
+        error: Option<AppError>,
+    }
+
+    fn parse_fixture(fixture: &str, chunk_size: usize) -> Parsed {
+        let mut decoder = SseDecoder::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut blocks: BTreeMap<u64, BlockAccum> = BTreeMap::new();
+        let mut usage = Usage {
+            input_tokens: 0,
+            output_tokens: 0,
+            context_window: None,
+        };
+        let mut saw_usage = false;
+        let mut finish = "stop".to_string();
+        let mut stream_error = None;
+        let mut handle = |event: SseEvent| {
+            process_event(
+                event,
+                &tx,
+                &mut blocks,
+                &mut usage,
+                &mut saw_usage,
+                &mut finish,
+                &mut stream_error,
+            )
+            .unwrap();
+        };
+        for chunk in fixture.as_bytes().chunks(chunk_size.max(1)) {
+            for event in decoder.feed(chunk) {
+                handle(event);
+            }
+        }
+        for event in decoder.finish() {
+            handle(event);
+        }
+        if saw_usage {
+            let _ = tx.send(ProviderEvent::Usage(usage));
+        }
+        let _ = tx.send(ProviderEvent::Finish(finish.clone()));
+        drop(tx);
+        let mut events = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            events.push(event);
+        }
+        Parsed {
+            events,
+            usage_seen: saw_usage,
+            finish,
+            error: stream_error,
+        }
+    }
+
+    #[test]
+    fn parses_recorded_anthropic_fixture_with_tools_and_utf8_boundaries() {
+        let parsed = parse_fixture(include_str!("fixtures/anthropic_sse.txt"), 7);
+        assert!(parsed.error.is_none());
+        let text: String = parsed
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                ProviderEvent::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "Hello 世界 🌍");
+        let reasoning: String = parsed
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                ProviderEvent::Reasoning(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reasoning, "secret plan");
+        let calls: Vec<&ToolCall> = parsed
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                ProviderEvent::ToolCall(call) => Some(call),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "toolu_1");
+        assert_eq!(calls[0].name, "read_file");
+        assert_eq!(calls[0].arguments["path"], "a.txt");
+        assert!(parsed.usage_seen);
+        assert!(parsed.events.iter().any(|event| matches!(
+            event,
+            ProviderEvent::Usage(usage)
+                if usage.input_tokens == 15 && usage.output_tokens == 9
+        )));
+        assert_eq!(parsed.finish, "tool_use");
+        assert!(parsed
+            .events
+            .iter()
+            .any(|event| matches!(event, ProviderEvent::Finish(reason) if reason == "tool_use")));
+    }
+
+    #[test]
+    fn anthropic_stream_without_usage_or_with_empty_content_does_not_invent_usage() {
+        let fixture = concat!(
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n"
+        );
+        let parsed = parse_fixture(fixture, 11);
+        assert!(parsed.error.is_none());
+        assert!(!parsed.usage_seen);
+        assert!(!parsed
+            .events
+            .iter()
+            .any(|event| matches!(event, ProviderEvent::Usage(_))));
+        assert_eq!(parsed.finish, "end_turn");
+    }
+
+    #[test]
+    fn anthropic_error_event_and_partial_tool_json_are_reported() {
+        let error_fixture = concat!(
+            "event: error\n",
+            "data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"
+        );
+        let parsed = parse_fixture(error_fixture, 64);
+        let error = parsed.error.expect("stream error");
+        assert_eq!(error.code, "stream-error");
+        assert_eq!(error.message, "Overloaded");
+
+        let partial_fixture = concat!(
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"read_file\",\"input\":{}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+        );
+        let parsed = parse_fixture(partial_fixture, 64);
+        let error = parsed.error.expect("invalid arguments error");
+        assert_eq!(error.code, "model-response");
+        assert!(error.message.contains("invalid arguments"));
+    }
+
+    fn request(effort: Option<&str>) -> ChatRequest {
+        ChatRequest {
+            model: "claude-sonnet-4-5".into(),
+            system: "sys".into(),
+            messages: vec![ChatMessage {
+                role: ChatRole::User,
+                parts: vec![ChatPart::Text("hi".into())],
+            }],
+            tools: vec![ToolDefinition {
+                name: "read_file".into(),
+                description: "Read a file".into(),
+                parameters: json!({"type":"object","properties":{"path":{"type":"string"}}}),
+            }],
+            effort: effort.map(ToString::to_string),
+            max_tokens: 4096,
+        }
+    }
+
+    #[test]
+    fn maps_effort_to_anthropic_thinking_budgets() {
+        assert!(anthropic_request_body(&request(None)).get("thinking").is_none());
+        assert!(anthropic_request_body(&request(Some("none")))
+            .get("thinking")
+            .is_none());
+        assert!(anthropic_request_body(&request(Some("off")))
+            .get("thinking")
+            .is_none());
+        for (effort, budget, max_tokens) in [
+            ("minimal", 1024, 32000),
+            ("low", 4096, 32000),
+            ("medium", 8192, 32000),
+            ("high", 16384, 32768),
+            ("xhigh", 24576, 40960),
+            ("max", 32768, 49152),
+        ] {
+            let body = anthropic_request_body(&request(Some(effort)));
+            assert_eq!(body["thinking"]["type"], "enabled", "{effort}");
+            assert_eq!(body["thinking"]["budget_tokens"], budget, "{effort}");
+            assert_eq!(body["max_tokens"], max_tokens, "{effort}");
+            assert_eq!(body["tools"][0]["name"], "read_file");
+            assert_eq!(body["tool_choice"]["type"], "auto");
+        }
+    }
 }

@@ -1,5 +1,6 @@
 use crate::agent::permissions::{
-    ensure_permission, is_catastrophic_command, is_catastrophic_delete, PermissionCheck,
+    ensure_permission, is_catastrophic_command, is_catastrophic_delete, is_high_risk_command,
+    is_sensitive_path, PermissionCheck,
 };
 use crate::agent::terminal::{first_line, start_process, tail, ProcessRequest};
 use crate::error::{AppError, AppResult};
@@ -216,6 +217,19 @@ pub fn definitions(plan_mode: bool) -> Vec<ToolDefinition> {
                 }),
             },
         ]);
+        if web_search_configured() {
+            tools.push(ToolDefinition {
+                name: "web_search".into(),
+                description: "Search the public web and return result titles, URLs and snippets. Needs approval in Ask mode.".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Search query." }
+                    },
+                    "required": ["query"]
+                }),
+            });
+        }
     }
 
     tools.push(ToolDefinition {
@@ -279,7 +293,7 @@ pub fn definitions(plan_mode: bool) -> Vec<ToolDefinition> {
 }
 
 pub async fn execute(ctx: &ToolContext, name: &str, args: &Value) -> AppResult<ToolOutcome> {
-    if ctx.plan_mode && matches!(name, "write_file" | "edit_file" | "create_dir" | "move_path" | "delete_path" | "run_command" | "browser_open" | "web_fetch") {
+    if ctx.plan_mode && matches!(name, "write_file" | "edit_file" | "create_dir" | "move_path" | "delete_path" | "run_command" | "browser_open" | "web_fetch" | "web_search") {
         return Ok(ToolOutcome::error(
             "Plan mode only allows reading tools, ask_user and todo_write. Present a plan instead.",
         ));
@@ -298,6 +312,7 @@ pub async fn execute(ctx: &ToolContext, name: &str, args: &Value) -> AppResult<T
         "ask_user" => ask_user(ctx, args).await,
         "browser_open" => browser_open(ctx, args).await,
         "web_fetch" => web_fetch(ctx, args).await,
+        "web_search" if web_search_configured() => web_search(ctx, args).await,
         other => Ok(ToolOutcome::error(format!(
             "Unknown tool: {other}. Use only the provided tools."
         ))),
@@ -325,6 +340,13 @@ fn display_path(ctx: &ToolContext, path: &Path) -> String {
     relative_display(&ctx.root, path)
 }
 
+fn text_hash(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(text.as_bytes());
+    hex::encode(&hasher.finalize()[..10])
+}
+
 async fn require_path_read(ctx: &ToolContext, path: &Path, tool: &str) -> AppResult<()> {
     if is_inside(&ctx.root, path) {
         return Ok(());
@@ -339,13 +361,26 @@ async fn require_path_read(ctx: &ToolContext, path: &Path, tool: &str) -> AppRes
             path: Some(path.to_string_lossy().to_string()),
             diff: None,
             catastrophic: false,
+            high_risk: true,
             key: format!("read:{}", path.to_string_lossy()),
         },
     )
     .await
 }
 
-async fn require_write(ctx: &ToolContext, tool: &str, path: &Path, detail: Option<String>, diff: Option<String>, catastrophic: bool) -> AppResult<()> {
+async fn require_write(
+    ctx: &ToolContext,
+    tool: &str,
+    path: &Path,
+    detail: Option<String>,
+    diff: Option<String>,
+    catastrophic: bool,
+    version: Option<&str>,
+) -> AppResult<()> {
+    let key = match version {
+        Some(version) => format!("{tool}:{}:{version}", path.to_string_lossy()),
+        None => format!("{tool}:{}", path.to_string_lossy()),
+    };
     ensure_permission(
         ctx,
         PermissionCheck {
@@ -356,7 +391,8 @@ async fn require_write(ctx: &ToolContext, tool: &str, path: &Path, detail: Optio
             path: Some(path.to_string_lossy().to_string()),
             diff,
             catastrophic,
-            key: format!("{tool}:{}", path.to_string_lossy()),
+            high_risk: is_sensitive_path(path) || !is_inside(&ctx.root, path),
+            key,
         },
     )
     .await
@@ -763,6 +799,11 @@ async fn write_file(ctx: &ToolContext, args: &Value) -> AppResult<ToolOutcome> {
         Some(old) => diff_text(old, content, &display_path(ctx, &path)),
         None => diff_text("", content, &display_path(ctx, &path)),
     };
+    let write_version = format!(
+        "{}:{}",
+        text_hash(old.as_deref().unwrap_or("")),
+        text_hash(content)
+    );
     require_write(
         ctx,
         "write_file",
@@ -774,6 +815,7 @@ async fn write_file(ctx: &ToolContext, args: &Value) -> AppResult<ToolOutcome> {
         }),
         Some(incremental_diff.clone()),
         false,
+        Some(&write_version),
     )
     .await?;
     snapshot_path(ctx, &path)?;
@@ -836,6 +878,11 @@ async fn edit_file(ctx: &ToolContext, args: &Value) -> AppResult<ToolOutcome> {
         old_content.replacen(old_text, new_text, 1)
     };
     let (incremental, _, _) = diff_text(&old_content, &new_content, &display_path(ctx, &path));
+    let edit_version = format!(
+        "{}:{}",
+        text_hash(&old_content),
+        text_hash(&new_content)
+    );
     require_write(
         ctx,
         "edit_file",
@@ -843,6 +890,7 @@ async fn edit_file(ctx: &ToolContext, args: &Value) -> AppResult<ToolOutcome> {
         Some("Apply this edit.".into()),
         Some(incremental.clone()),
         false,
+        Some(&edit_version),
     )
     .await?;
     snapshot_path(ctx, &path)?;
@@ -887,6 +935,7 @@ async fn create_dir(ctx: &ToolContext, args: &Value) -> AppResult<ToolOutcome> {
         Some("Create this folder.".into()),
         None,
         false,
+        None,
     )
     .await?;
     snapshot_path(ctx, &path)?;
@@ -906,20 +955,31 @@ async fn move_path(ctx: &ToolContext, args: &Value) -> AppResult<ToolOutcome> {
     if !from.exists() {
         return Ok(ToolOutcome::error("The source path does not exist."));
     }
+    if from == ctx.root || to == ctx.root {
+        return Ok(ToolOutcome::error(
+            "Refusing to move the working folder itself.",
+        ));
+    }
     if to.exists() {
         return Ok(ToolOutcome::error("The destination already exists."));
     }
     let catastrophic = is_catastrophic_delete(&from) || is_catastrophic_delete(&to);
+    let outside = !is_inside(&ctx.root, &from) || !is_inside(&ctx.root, &to);
     ensure_permission(
         ctx,
         PermissionCheck {
             tool: "move_path",
             summary: format!("{} → {}", display_path(ctx, &from), display_path(ctx, &to)),
-            detail: None,
+            detail: Some(if outside {
+                "Move touches a path outside the working folder.".into()
+            } else {
+                "Move this path.".into()
+            }),
             command: None,
             path: Some(to.to_string_lossy().to_string()),
             diff: None,
             catastrophic,
+            high_risk: true,
             key: format!("move_path:{}:{}", from.to_string_lossy(), to.to_string_lossy()),
         },
     )
@@ -980,6 +1040,7 @@ async fn delete_path(ctx: &ToolContext, args: &Value) -> AppResult<ToolOutcome> 
             path: Some(path.to_string_lossy().to_string()),
             diff: preview,
             catastrophic: is_catastrophic_delete(&path),
+            high_risk: true,
             key: format!("delete_path:{}", path.to_string_lossy()),
         },
     )
@@ -1033,6 +1094,7 @@ async fn run_command(ctx: &ToolContext, args: &Value) -> AppResult<ToolOutcome> 
             path: Some(cwd.to_string_lossy().to_string()),
             diff: None,
             catastrophic,
+            high_risk: is_high_risk_command(command) || outside,
             key: format!("run_command:{}|{}", command, cwd.to_string_lossy()),
         },
     )
@@ -1143,7 +1205,7 @@ async fn ask_user(ctx: &ToolContext, args: &Value) -> AppResult<ToolOutcome> {
         return Ok(ToolOutcome::error("Missing `questions`."));
     };
     let mut questions = Vec::new();
-    for item in items.iter().take(4) {
+    for item in items.iter().take(8) {
         let question = item
             .get("question")
             .and_then(|v| v.as_str())
@@ -1166,28 +1228,37 @@ async fn ask_user(ctx: &ToolContext, args: &Value) -> AppResult<ToolOutcome> {
             .map(|options| {
                 options
                     .iter()
-                    .take(4)
                     .filter_map(|option| {
                         if let Some(label) = option.as_str() {
+                            let label = label.trim();
+                            if label.is_empty() {
+                                return None;
+                            }
                             return Some(AskOption {
                                 label: label.to_string(),
                                 description: None,
                             });
                         }
-                        let label = option.get("label")?.as_str()?.to_string();
+                        let label = option.get("label")?.as_str()?.trim();
+                        if label.is_empty() {
+                            return None;
+                        }
                         Some(AskOption {
-                            label,
+                            label: label.to_string(),
                             description: option
                                 .get("description")
                                 .and_then(|v| v.as_str())
-                                .map(ToString::to_string),
+                                .map(|value| value.trim().to_string())
+                                .filter(|value| !value.is_empty()),
                         })
                     })
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        if options.is_empty() {
-            continue;
+        if options.len() < 2 || options.len() > 4 {
+            return Ok(ToolOutcome::error(
+                "Each question must have 2 to 4 selectable options. The user can also type their own answer in Other.",
+            ));
         }
         questions.push(AskQuestion {
             id: uuid::Uuid::new_v4().to_string(),
@@ -1201,7 +1272,9 @@ async fn ask_user(ctx: &ToolContext, args: &Value) -> AppResult<ToolOutcome> {
         });
     }
     if questions.is_empty() {
-        return Ok(ToolOutcome::error("No valid questions were provided."));
+        return Ok(ToolOutcome::error(
+            "At least one question with 2 to 4 options is required.",
+        ));
     }
 
     let request_id = uuid::Uuid::new_v4().to_string();
@@ -1253,6 +1326,10 @@ async fn ask_user(ctx: &ToolContext, args: &Value) -> AppResult<ToolOutcome> {
 
 async fn browser_open(ctx: &ToolContext, args: &Value) -> AppResult<ToolOutcome> {
     let raw = required_str(args, "url")?.trim();
+    let is_web_target = raw.starts_with("http://")
+        || raw.starts_with("https://")
+        || raw.starts_with("localhost:")
+        || raw.starts_with("127.0.0.1:");
     let target = if raw.starts_with("http://") || raw.starts_with("https://") {
         let parsed = url::Url::parse(raw)
             .map_err(|_| AppError::new("invalid-url", "That URL is not valid."))?;
@@ -1279,6 +1356,23 @@ async fn browser_open(ctx: &ToolContext, args: &Value) -> AppResult<ToolOutcome>
             .map_err(|_| AppError::new("invalid-path", "That path cannot be opened in the browser."))?
             .to_string()
     };
+    if is_web_target {
+        ensure_permission(
+            ctx,
+            PermissionCheck {
+                tool: "browser_open",
+                summary: target.clone(),
+                detail: Some("Open this address in the Browser tab.".into()),
+                command: None,
+                path: None,
+                diff: None,
+                catastrophic: false,
+                high_risk: true,
+                key: format!("browser_open:{target}"),
+            },
+        )
+        .await?;
+    }
     let _ = ctx
         .app
         .emit("browser-auto-open", BrowserAutoOpen { url: target.clone() });
@@ -1302,6 +1396,7 @@ async fn web_fetch(ctx: &ToolContext, args: &Value) -> AppResult<ToolOutcome> {
             path: None,
             diff: None,
             catastrophic: false,
+            high_risk: true,
             key: format!("web_fetch:{raw}"),
         },
     )
@@ -1340,6 +1435,120 @@ async fn web_fetch(ctx: &ToolContext, args: &Value) -> AppResult<ToolOutcome> {
         status.as_u16(),
         trimmed
     )))
+}
+
+pub fn web_search_configured() -> bool {
+    crate::providers::search::configured()
+}
+
+async fn web_search(ctx: &ToolContext, args: &Value) -> AppResult<ToolOutcome> {
+    let query = required_str(args, "query")?.trim().to_string();
+    ensure_permission(
+        ctx,
+        PermissionCheck {
+            tool: "web_search",
+            summary: query.clone(),
+            detail: Some("Search the public web for this query.".into()),
+            command: None,
+            path: None,
+            diff: None,
+            catastrophic: false,
+            high_risk: true,
+            key: format!("web_search:{query}"),
+        },
+    )
+    .await?;
+    let brave = crate::providers::search::active_key("brave");
+    let tavily = crate::providers::search::active_key("tavily");
+    let results = if let Some(key) = brave {
+        let response = ctx
+            .state
+            .http
+            .get("https://api.search.brave.com/res/v1/web/search")
+            .header("X-Subscription-Token", key)
+            .header("Accept", "application/json")
+            .query(&[("q", query.as_str()), ("count", "6")])
+            .timeout(std::time::Duration::from_secs(25))
+            .send()
+            .await
+            .map_err(AppError::net)?;
+        let status = response.status();
+        if !status.is_success() {
+            return Ok(ToolOutcome::error(format!(
+                "The search provider returned HTTP {}.",
+                status.as_u16()
+            )));
+        }
+        let value: Value = response.json().await.map_err(AppError::net)?;
+        let mut out = Vec::new();
+        if let Some(items) = value.pointer("/web/results").and_then(|v| v.as_array()) {
+            for item in items.iter().take(6) {
+                let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                let url = item.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                let snippet = item
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !url.is_empty() {
+                    out.push(format!("- {title}\n  {url}\n  {}", html_to_text(snippet)));
+                }
+            }
+        }
+        out
+    } else if let Some(key) = tavily {
+        let response = ctx
+            .state
+            .http
+            .post("https://api.tavily.com/search")
+            .json(&json!({
+                "api_key": key,
+                "query": query,
+                "max_results": 6,
+                "search_depth": "basic"
+            }))
+            .timeout(std::time::Duration::from_secs(25))
+            .send()
+            .await
+            .map_err(AppError::net)?;
+        let status = response.status();
+        if !status.is_success() {
+            return Ok(ToolOutcome::error(format!(
+                "The search provider returned HTTP {}.",
+                status.as_u16()
+            )));
+        }
+        let value: Value = response.json().await.map_err(AppError::net)?;
+        let mut out = Vec::new();
+        if let Some(items) = value.get("results").and_then(|v| v.as_array()) {
+            for item in items.iter().take(6) {
+                let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                let url = item.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                let snippet = item.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                if !url.is_empty() {
+                    out.push(format!(
+                        "- {title}\n  {url}\n  {}",
+                        snippet.chars().take(400).collect::<String>()
+                    ));
+                }
+            }
+        }
+        out
+    } else {
+        return Ok(ToolOutcome::error(
+            "Web search is not configured. Add a Brave Search or Tavily key in Settings > Providers.",
+        ));
+    };
+    if results.is_empty() {
+        return Ok(ToolOutcome::ok(format!(
+            "No web results were returned for `{query}`."
+        )));
+    }
+    let mut text = format!("Search results for `{query}`:\n\n{}", results.join("\n"));
+    if text.chars().count() > 20_000 {
+        text = text.chars().take(20_000).collect::<String>();
+        text.push_str("\n… results truncated");
+    }
+    Ok(ToolOutcome::ok(text))
 }
 
 fn html_to_text(html: &str) -> String {

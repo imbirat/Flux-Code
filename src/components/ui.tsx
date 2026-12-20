@@ -225,15 +225,20 @@ export function Switch({
   checked,
   onChange,
   label,
+  hideLabel,
 }: {
   checked: boolean;
   onChange: (checked: boolean) => void;
   label: string;
+  hideLabel?: boolean;
 }) {
   const id = useId();
   return (
     <div className="switch-row">
-      <span className="switch-label" id={`${id}-label`}>
+      <span
+        className={cn("switch-label", hideLabel && "is-hidden")}
+        id={`${id}-label`}
+      >
         {label}
       </span>
       <button
@@ -392,6 +397,7 @@ export function Popover({
 export function MenuItem({
   icon,
   children,
+  description,
   onClick,
   danger,
   selected,
@@ -400,6 +406,7 @@ export function MenuItem({
 }: {
   icon?: ReactNode;
   children: ReactNode;
+  description?: string;
   onClick?: () => void;
   danger?: boolean;
   selected?: boolean;
@@ -411,6 +418,7 @@ export function MenuItem({
       type="button"
       className={cn(
         "menu-item",
+        description && "has-description",
         danger && "is-danger",
         selected && "is-selected",
       )}
@@ -418,7 +426,12 @@ export function MenuItem({
       disabled={disabled}
     >
       {icon ? <span className="menu-icon">{icon}</span> : null}
-      <span className="menu-label">{children}</span>
+      <span className="menu-item-text">
+        <span className="menu-label">{children}</span>
+        {description ? (
+          <span className="menu-item-desc">{description}</span>
+        ) : null}
+      </span>
       {shortcut ? <Kbd>{shortcut}</Kbd> : null}
       {selected ? <Check size={14} className="menu-check" /> : null}
     </button>

@@ -61,6 +61,7 @@ async function call<T>(name: string, args?: Record<string, unknown>): Promise<T>
 
 export const api = {
   bootstrap: () => call<Bootstrap>("bootstrap"),
+  hasActiveWork: () => call<boolean>("has_active_work"),
   saveSettings: (settings: AppSettings) =>
     call<AppSettings>("save_settings", { settings }),
   getSettings: () => call<AppSettings>("get_settings"),
@@ -137,6 +138,17 @@ export const api = {
     call<ModelInfo[]>("refresh_provider_models", { providerId }),
   disconnectProvider: (providerId: string) =>
     call<ProviderInfo[]>("disconnect_provider", { providerId }),
+  getSearchProviders: () =>
+    call<import("./types").SearchProviderInfo[]>("get_search_providers"),
+  connectSearchProvider: (providerId: string, apiKey: string) =>
+    call<import("./types").SearchProviderInfo[]>("connect_search_provider", {
+      providerId,
+      apiKey,
+    }),
+  disconnectSearchProvider: (providerId: string) =>
+    call<import("./types").SearchProviderInfo[]>("disconnect_search_provider", {
+      providerId,
+    }),
   addCustomProvider: (
     name: string,
     baseUrl: string,

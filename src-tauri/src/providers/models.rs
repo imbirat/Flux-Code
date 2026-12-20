@@ -380,7 +380,7 @@ pub fn model_supports_vision(provider_id: &str, model_id: &str) -> bool {
 pub fn parse_effort(provider_id: &str, model_id: &str, effort: &str) -> AppResult<()> {
     if !matches!(
         effort,
-        "minimal" | "low" | "medium" | "high" | "none" | "off"
+        "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "none" | "off"
     ) {
         return Err(crate::error::AppError::new(
             "invalid-effort",
@@ -444,6 +444,39 @@ mod tests {
         );
         assert!(model.supports_effort);
         assert_eq!(model.effort_levels.len(), 3);
+    }
+
+    #[test]
+    fn defaults_to_medium_when_supported_and_rejects_unknown_effort() {
+        let model = normalize_model(
+            &provider("anthropic"),
+            RemoteModel::new("claude-sonnet-4-5"),
+            &HashMap::new(),
+        );
+        assert!(model.supports_effort);
+        assert_eq!(default_effort(&Some(model.clone())), "medium");
+        assert!(parse_effort("anthropic", &model.id, "medium").is_ok());
+        assert!(parse_effort("anthropic", &model.id, "xhigh").is_ok());
+        assert!(parse_effort("anthropic", &model.id, "turbo").is_err());
+    }
+
+    #[test]
+    fn unknown_custom_models_have_effort_off_by_default() {
+        let model = normalize_model(
+            &provider("custom:qwen"),
+            RemoteModel::new("qwen3-local"),
+            &HashMap::new(),
+        );
+        assert!(!model.supports_effort);
+        assert!(model.effort_levels.is_empty());
+        let mut overrides = HashMap::new();
+        overrides.insert("custom:qwen:qwen3-local".to_string(), false);
+        let disabled = normalize_model(
+            &provider("custom:qwen"),
+            RemoteModel::new("qwen3-local"),
+            &overrides,
+        );
+        assert!(!disabled.supports_effort);
     }
 
     #[test]

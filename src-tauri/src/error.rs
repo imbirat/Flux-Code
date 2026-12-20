@@ -1,7 +1,7 @@
 use serde::Serialize;
 use std::fmt;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppError {
     pub code: String,
@@ -51,8 +51,12 @@ impl AppError {
         Self::new("error", msg)
     }
 
-    pub fn denied(reason: String) -> Self {
-        Self::new("denied", "Permission denied.").with_detail(reason)
+    pub fn denied(reason: Option<String>) -> Self {
+        let mut error = Self::new("denied", "Permission denied.");
+        if let Some(reason) = reason {
+            error = error.with_detail(reason);
+        }
+        error
     }
 
     pub fn cancelled() -> Self {

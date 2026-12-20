@@ -4,10 +4,14 @@
 ; crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi
 ; https://github.com/tauri-apps/tauri/blob/tauri-v2.13.1/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi
 ;
-; Only the default per-user install directory is changed, from
-; %LOCALAPPDATA%\Flux Code to %LOCALAPPDATA%\Programs\Flux.
+; Flux Code changes:
+; - Default per-user install directory is %LOCALAPPDATA%\Programs\Flux Code.
+; - Legacy installs in %LOCALAPPDATA%\Programs\Flux migrate to the new default
+;   without running the old uninstaller or touching user data.
+; - The uninstall confirmation explains what "Also remove my data" does and
+;   the checkbox label is overridden to that wording.
 ; When the Tauri CLI is upgraded, re-copy the upstream template and re-apply
-; that one change.
+; these changes.
 Target {{installer_target}}
 Unicode {{unicode}}
 ManifestDPIAware true
@@ -295,6 +299,7 @@ FunctionEnd
 
 ; Uninstaller Pages
 ; 1. Confirm uninstall page
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "Uninstalling Flux Code removes the app and its shortcuts.$\r$\nYour chats and settings stay unless you select Also remove my data. Documents\fluxprojects and its files are always kept.$\r$\nAlso remove my data clears local chats, settings, checkpoints and app caches. Provider keys are kept."
 !include "pages\uninstall-confirm.nsh"
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
@@ -319,6 +324,8 @@ LangString choowHowToInstall 0 ""
 {{#each language_files}}
   !include "{{this}}"
 {{/each}}
+; Flux Code: label the opt-in uninstall data checkbox as specified.
+LangString deleteAppData ${LANG_ENGLISH} "Also remove my data"
 
 Function .onInit
   ${GetParameters} $InstallerArgs
@@ -362,10 +369,8 @@ Function .onInit
         StrCpy $INSTDIR "$PROGRAMFILES\${PRODUCTNAME}"
       ${EndIf}
     !else if "${INSTALLMODE}" == "currentUser"
-      ; Flux Code installs under Programs so the app folder is grouped with
-      ; other user-scope programs instead of sitting at the root of
-      ; %LOCALAPPDATA%.
-      StrCpy $INSTDIR "$LOCALAPPDATA\Programs\Flux"
+      ; Flux Code installs per-user under %LOCALAPPDATA%\Programs\Flux Code.
+      StrCpy $INSTDIR "$LOCALAPPDATA\Programs\Flux Code"
     !endif
 
     Call RestorePreviousInstallLocation
@@ -716,6 +721,12 @@ Function RestorePreviousInstallLocation
   ${EndIf}
 
   Call GetPreviousInstallLocation
+  ; Flux Code: migrate legacy installs from %LOCALAPPDATA%\Programs\Flux to the
+  ; documented Programs\Flux Code location. Chats, settings and provider keys
+  ; live outside the install folder and stay untouched.
+  ${If} $PreviousInstallDir == "$LOCALAPPDATA\Programs\Flux"
+    StrCpy $PreviousInstallDir ""
+  ${EndIf}
   StrCmp $PreviousInstallDir "" +2 0
     StrCpy $INSTDIR $PreviousInstallDir
 FunctionEnd

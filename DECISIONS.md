@@ -1,221 +1,431 @@
 # Flux Code — decisions
 
-The build prompt leaves some implementation choices open. This file records the
-choices made here, why they were made, and what is intentionally not in v1.
+This file records implementation choices, why they were made, what is
+intentionally out of scope for v1, the research sources used for the desktop
+UI, and what could not be verified in this environment.
 
 ## Platform and stack
 
 - **Tauri 2 with a Rust core and a thin React renderer.** Provider clients, the
-  agent loop, tools, permissions, storage, checkpoints, terminal and browser
-  control all live in Rust. The renderer only displays state and forwards user
-  intent through commands. No API keys are ever sent to the renderer.
-- **WebView2 via Tauri** instead of Electron. This keeps the installer small and
-  uses the WebView2 runtime already present on current Windows systems.
-- **React 19 + Vite 6 + TypeScript + Tailwind 4** for the interface. Tailwind is
-  used for utilities while the product's visual language lives in CSS tokens in
-  `src/styles.css`.
+  agent loop, tools, permissions, storage, checkpoints, browser and terminal
+  control live in Rust. Tauri commands and events are the only bridge; no
+  Electron or Node runtime is embedded.
+- **WebView2 via Tauri** with a strict CSP and a minimal capability allowlist.
+  The only capability (`src-tauri/capabilities/default.json`) targets the
+  `main` window. The child browser webview is created from Rust with label
+  `flux-browser` and has no capabilities, so pages loaded in it cannot call
+  Tauri commands.
+- **React 19 + Vite 6 + TypeScript + Tailwind 4** for the interface. Tailwind
+  utilities sit alongside the product's design tokens in `src/styles.css`.
 - **SQLite (bundled rusqlite)** stores chats, messages, todos, changes,
   checkpoints, provider metadata, settings and terminal history metadata.
   Settings are one JSON blob; chats and messages are normalized tables.
-- **Windows Credential Manager** through `keyring` stores provider API keys with
-  the service name `flux-code` and the provider id as the user name.
+- **Windows Credential Manager** through `keyring` stores provider API keys.
+  Entries use service `flux-code` and the provider id as the user name, which
+  keyring 3.6 on Windows stores as generic credential target
+  `"{provider_id}.flux-code"`. Built-in ids are `groq`, `google`, `anthropic`,
+  `openai`, `openrouter` and `nvidia`; custom providers use `custom:<uuid>`.
+  Keys never go to SQLite, logs or the frontend, and each key is only sent to
+  its own provider endpoint.
+- **No analytics, telemetry, cloud sync, accounts or billing.** Everything
+  runs locally on the user's machine.
 
-## Identity and files
+## Identity, folders and storage
 
-- Product name **Flux Code**, binary name **Flux**, identifier `com.flux.code`.
-  The installer is built from the NSIS target and copied to `dist/Installer.exe`.
-- The default workspace is the Windows Documents known folder plus `Project`.
-  The path is resolved through the Shell known-folder API so OneDrive-redirected
-  Documents folders work. The installer creates the folder empty; the app also
-  creates it on first launch if it is missing.
-- A chat's `folder` column stays `NULL` until the user explicitly picks a folder
-  or the first build-like request creates a kebab-case subfolder. `NULL` means
-  "use the default Documents/Project folder" so moving the default folder does
-  not leave chats pointing at a stale path.
-- `FLUX.md` lives in the chat folder. The app reads it for the system prompt and
-  exposes an editor from the chat header. `FLUX.md` is never sent to a provider
-  as a user message.
+- Product name **Flux Code**, binary name **fluxcode**, identifier
+  `com.flux.code`. App data lives under `%APPDATA%\com.flux.code` (SQLite DB,
+  checkpoints, logs, system prompt), with WebView/app cache data under
+  `%LOCALAPPDATA%\com.flux.code`.
+- The default workspace is the real Windows Documents known folder plus
+  `fluxprojects` (`Documents\fluxprojects`), resolved through
+  `dirs::document_dir()` on Windows (Known Folder API, so OneDrive-redirected
+  Documents folders work). The installer uses
+  `GetKnownFolderPath FOLDERID_Documents` with `$DOCUMENTS` fallback.
+- The installer creates `Documents\fluxprojects` only when it is missing and
+  never empties or rewrites an existing folder. The app has the same check in
+  `AppPaths::init`. When the app itself creates the folder, `Bootstrap`
+  reports `documentsProjectCreated` and the UI shows a dismissible one-time
+  notice with the created path; on later launches the folder exists so the
+  notice is not shown again.
+- A chat remembers its folder. A draft has no folder override until the user
+  picks one or a build-style request without a folder creates a unique
+  kebab-case subfolder under `Documents\fluxprojects` and assigns it to the
+  chat. `NULL` chat folder means the default `Documents\fluxprojects` path.
+- `FLUX.md` in the chat folder is loaded into the system prompt and indicated
+  in the UI. `FLUX.md` is never sent as a user message.
+- Database schema changes are versioned with SQLite `PRAGMA user_version`
+  (current `SCHEMA_VERSION = 2`). A legacy unversioned database with existing
+  tables is treated as v1. Before migrating, a `VACUUM INTO` backup is written
+  under `%APPDATA%\com.flux.code\backups\`. Migrations run in a transaction; a
+  newer database is rejected with `db-newer`, and a failed migration keeps the
+  database file and returns an actionable `db-migration` error. The app does
+  not erase or silently recreate the database. If startup cannot open the DB,
+  the window opens on an error screen with Retry instead of panicking.
 
-## UI and themes
+## Visual system and layout
 
-- The signature palette is near-black (`#000000` through `#0A0A0A`) with panels
-  from `#111111` to `#171717`, off-white text and 1px borders. Primary buttons
-  are always white with black text, independent of the chosen accent.
-- Accents (Default, Blue, Purple, Red, White) drive focus rings, links, selection
-  and the thinking/tool shimmer. They do not tint primary button fills, charts
-  or the logo.
-- Theme `System` follows `prefers-color-scheme` and listens for changes while the
-  app is open. Dark is the default when no preference is available.
-- One icon set: lucide. The logo is a flat geometric mark (corner brackets and a
-  diagonal beam) in `src-tauri/icons/app-icon.svg`; the `.ico` and PNG set are
-  generated from it.
-- Motion is restrained. The only continuous animation is the status shimmer and
-  the spinner; both are disabled or reduced under `prefers-reduced-motion`.
+- Dark shell `#000000`–`#0A0A0A`, charcoal panels `#111111`–`#171717`,
+  conversation feed `#171819`, off-white text. Light and System themes share
+  the same tokens with light values.
+- **Blue is the default accent.** Accent choices are Default, Blue, Purple,
+  Red and White; the accent drives primary buttons, focus rings, links,
+  selection and shimmer. Appearance changes apply instantly and persist.
+- The interface follows the supplied reference screenshots for the composer
+  and settings without copying account, billing, cloud or microphone controls
+  that are outside Flux's scope:
+  - Composer: a two-part stack anchored bottom over the `#171819` feed. A
+    `#272829` context strip (inset 12px, 18px top radius) sits behind the
+    `#353637` main box (734px max width, 20px radius, `#393a3b` border) and
+    carries "This computer" plus "Choose project". The bottom row uses a plain
+    `+` attach icon, plain-text permission and Plan controls, a combined
+    model/effort trigger, Flux's context meter, and a 28px circular send button
+    (`#0285ff` enabled, `#304f7e` disabled when Blue is active, stop state while
+    generating). Placeholder is "Do anything".
+  - Model picker popover: 254px wide, `#2c2d2e` background, 16px radius,
+    "Select model" header, search field, provider-grouped rows with a white
+    check on the active model, and the "Connect a provider" footer.
+  - Effort popover: 254px wide, blue current-level title, muted model subtitle
+    that switches back to the model picker, and a 24px rounded slider with a
+    `#0285ff` fill, stop dots and a 28px white thumb (drag + keyboard/Home/End).
+  - Settings: full-screen view with a 260px `#181c23` rail ("Back to app" at
+    top, pill search, sentence-case group headings, 30px nav rows selected in
+    `#2a2e35`) beside a `#171819` main surface with a centered 764px column,
+    28px title, 13px muted subtitle and hairline-separated rows. Accent and
+    theme controls use quiet inline controls; destructive settings actions are
+    outline danger buttons. Native window decorations are kept, so no custom
+    titlebar or account/profile chrome is added.
+- The logo is the supplied approved `flux-code-logo.svg` (512×512 dark rounded
+  square with a blue-gradient F). `src/components/Brand.tsx` renders the same
+  mark in the UI and `src-tauri/icons/app-icon.svg` is a copy of the approved
+  source. Windows `.ico`, PNG sizes, installer icon, header bitmap (150×57) and
+  sidebar bitmap (164×314) are generated from that mark.
+- The sidebar collapses to an icon rail and remembers its state. It contains
+  the logo, New chat, Recent chats (newest first, hover rename/delete) and
+  Settings pinned at the bottom. Settings opens full-screen with a persistent
+  left rail, local search over visible names/descriptions with a no-results
+  state, selected-row highlight, and sections General, Appearance, Language,
+  Chats, Providers, Privacy & data and About. No account/billing/cloud menus.
+- The right panel has Todo, Browser, Changes and Terminal tabs and remembers
+  the active tab. Todo opens automatically the first time the agent creates a
+  todo list for a chat.
 
-## Providers and models
+## Conversation feed, markdown and composer
 
-- Providers: Groq, Google Gemini, Anthropic, OpenAI, OpenRouter, NVIDIA and
-  custom OpenAI-compatible endpoints. Provider keys are validated by a real
-  model-list request before they are accepted.
-- OpenAI uses the **Chat Completions API**, not the Responses API. Chat
-  Completions is available across the OpenAI-compatible providers Flux supports
-  and keeps one adapter for OpenAI, OpenRouter, Groq, NVIDIA and custom
-  endpoints. The adapter still maps tools, vision and reasoning effort.
-- Anthropic uses the Messages API; Google uses the Gemini `generateContent` API.
-  SSE parsing is shared where the wire format allows it.
-- Custom providers are stored with ids of the form `custom:<uuid>` and may have
-  an empty API key for local OpenAI-compatible servers. Saving a custom provider
-  succeeds even if its model list cannot be fetched; the key and base URL are
-  preserved, and the UI explains that no models are cached yet.
-- Model capability rules live in `model_capabilities.json` and are merged with
-  live model-list metadata. Effort levels are only offered for models that
-  advertise or match a reasoning-capable rule.
-- `enabled_models` in settings controls which cached models appear in the
-  composer. A provider with no entry means all of its cached models are enabled.
-  When a provider is connected for the first time, models are preselected only
-  when the user has not already made an explicit selection.
+- Assistant paragraphs and compact Level 1 activity groups stay in
+  chronological order. Level 1 expands to Level 2 child actions without
+  automatically opening them; each Level 2 action owns its `aria-expanded`
+  state. Collapsing and reopening a group preserves child and Shell expansion
+  state. Level 3 shell details show input/command, streamed stdout/stderr, exit
+  code, status and Copy; write/edit/delete views show diffs/content with +/-
+  counts and Copy. Errors, approvals and denials are visible from collapsed
+  groups.
+- Provider reasoning content is never shown, forwarded or persisted as a
+  trace. Providers emit only reasoning timing, and the agent turns that into a
+  status event (`reasoningMs` metadata) so the UI can show shimmer/status
+  without exposing hidden chain-of-thought.
+- Markdown supports CommonMark + GFM, KaTeX, Mermaid and sanitized HTML (no
+  scripts), with code block language labels and Copy. Streaming updates without
+  reloading the full chat; "Jump to latest" appears when scrolled up. Stream
+  statuses use restrained shimmer only, disabled under reduced motion.
+- Composer context row separates "This computer" (environment) from "Choose
+  project" (native folder picker, recent folders, selected folder and default
+  `Documents\fluxprojects`). Placeholder is "Do anything". File/image
+  attachments are offered only when the selected model supports them. Enter
+  sends, Shift+Enter inserts a newline, and Stop is available while generating.
+- Model picker is searchable and grouped by provider; when no models exist it
+  offers "Connect a provider" and opens Settings on Providers. Effort control
+  sits next to the model and only offers supported levels; unsupported models
+  show fixed Low and send no effort parameter. Supported models default to
+  Medium and remember their per-model choice.
 
-## Chats, streaming and context
+## Providers, models and effort
 
-- A new composer draft has no database row until the first send (or until the
-  user opens something that needs a real chat, such as the right panel or the
-  `FLUX.md` editor). This avoids empty chats in the sidebar.
-- A turn is persisted before the first token. The renderer never reloads the
-  full chat while a turn is streaming; it applies agent events to a local session
-  and refreshes once `done` arrives. This keeps streaming flicker-free and avoids
-  duplicate pending messages.
-- The agent emits one terminal `done` event even after a plan or an error. The
-  frontend uses that event to clear its session and refresh persisted messages.
-- Compaction triggers automatically above 80% of the model's context window and
-  can be invoked with `/compact`. It keeps the last four messages and stores a
-  summary with a `through_message_id` boundary. The UI keeps the full visible
-  history; only provider history uses summary plus messages after the boundary.
-  A persisted compaction marker is not shown as a synthetic message because the
-  backend detail response intentionally excludes summaries from the message list.
-- Provider history converts tool calls and results back into each provider's
-  format. Images are passed only to models marked as vision-capable; text
-  attachments are inlined with a size limit.
+- Providers: Groq, Google Gemini (native API), Anthropic (native Messages API),
+  OpenAI (Chat Completions by default, Responses API for models that require
+  it), OpenRouter, NVIDIA and Custom OpenAI-compatible endpoints. Custom
+  providers require a base URL, appear above the Custom add row, are editable
+  and removable, and support manual model IDs.
+- Adding a key validates it with a real provider model-list call before
+  accepting it. Connected providers show Connected and Select models. The
+  Select models modal supports search, live fetch, cached fallback with
+  refresh, manual add and a per-model reasoning-effort toggle (off by default
+  for unknown/custom models). Helper links open the system browser.
+- Effort detection order: live/cached metadata → `model_capabilities.json` and
+  name patterns → manual per-model toggle. Levels map to native parameters:
+  OpenAI `reasoning_effort`, Anthropic thinking budget, Gemini
+  `thinkingConfig`, including minimal/none where the provider supports them.
+- The OpenAI-compatible adapter supports SSE text, tool calls, finish events,
+  usage, errors, partial JSON tool arguments, unexpected model-list fields and
+  UTF-8 chunk boundaries. Anthropic and Gemini adapters have their own
+  recorded non-secret fixtures under `src-tauri/src/providers/fixtures/` and
+  tests for streamed text, tools, errors, usage/no-usage and effort mapping.
+  Each adapter is independently testable.
+- OpenRouter requests send `X-Title: Flux Code` and the resolved configured
+  source repository URL as `HTTP-Referer`; no placeholder repository URL is
+  shipped.
+- `web_search` is optional and only exposed when a search-provider key is
+  configured in the app: Settings → Providers → Web search has rows for Brave
+  Search and Tavily, validates the pasted key with a one-result lookup, and
+  stores it in Windows Credential Manager under `search:brave` / `search:tavily`
+  (never in SQLite or the frontend). Environment variables
+  (`FLUX_BRAVE_SEARCH_KEY`, `BRAVE_API_KEY`, `TAVILY_API_KEY`) remain a
+  development fallback when no vault key is saved. `web_fetch` and `web_search`
+  both require approval in Ask mode.
 
-## Tools, permissions and checkpoints
+## Tools, permissions and safety
 
-- Tool set: `read_file`, `list_dir`, `search`, `write_file`, `edit_file`,
+- Tools: `read_file`, `list_dir`, `search`, `write_file`, `edit_file`,
   `create_dir`, `move_path`, `delete_path`, `run_command`, `todo_write`,
-  `ask_user`, `browser_open`, `web_fetch`.
-- All file paths are resolved inside the chat folder. `..`, absolute paths
-  outside the workspace, symlink escapes, and drive changes are rejected.
-- `run_command` runs through `cmd.exe /C` on Windows, captures stdout/stderr into
-  the Terminal tab, and is cancelled as a process tree with `taskkill /T /F`.
-- Permission modes are **Ask** and **Full**. Ask pauses before writes, deletes,
-  commands and web access; reads are allowed. A permission decision can be
-  remembered for the chat, stored per chat in `chat_permissions`.
-- Checkpoints are captured before a turn mutates files. Restoring a turn writes
-  every recorded file back to its earlier content and deletes files that the turn
-  created, except when restoring would delete a directory outside the workspace
-  or a file that no longer exists. Restore refuses while a turn is running.
-- Plan mode never writes a file before approval. `approve_plan` turns plan mode
-  off and converts the plan to todos; the renderer then sends one build turn. If
-  the user approves while the plan turn is still finishing, the build turn is
-  queued until `done` so the backend's active-turn guard cannot reject it.
-- **Revise** keeps plan mode on and focuses the composer. Only the most recent
-  plan card in a chat that is still in plan mode is interactive; older plan cards
-  are read-only.
+  `ask_user`, `browser_open`, `web_fetch` and optional `web_search`.
+  `ask_user` accepts one or more questions, each with 2–4 single- or
+  multi-select options plus a free-text Other, and returns answers to the
+  agent.
+- `run_command` runs PowerShell, streams stdout/stderr to the Terminal tab and
+  feed, supports timeout, cancels the whole process tree with `taskkill /T /F`
+  on Windows, and tracks background processes. Output is redacted for
+  credentials and truncated/tail-trimmed for storage and display.
+- Paths are canonicalized and confined to the chat folder. `..` traversal and
+  symlink/junction escapes are rejected as `invalid-path`; explicit outside
+  paths still go through permission gating where a tool supports them.
+- Permission modes:
+  - **Ask for permissions** (default): reads inside the working folder are
+    automatic. Commands, writes, edits, creates, moves, deletes, outside-folder
+    access, browser/web tools and other side effects show an inline approval
+    card with Allow once / Allow for this chat / Deny and an optional reason.
+    Chat-scoped approvals are persisted per chat. A denial passes the model a
+    reason only when the user supplied one; no generic reason is invented.
+  - **Approve for me**: same sandbox and manual approval for high-risk work.
+    Only lower-risk `write_file`, `edit_file` and `create_dir` inside the
+    canonical project root, non-catastrophic and not touching sensitive paths
+    (credential/key files, `.env*`, `.ssh`, etc.) are auto-approved. Commands,
+    moves, deletes, outside reads, browser/web tools, installs, credential
+    access and destructive operations still require manual approval.
+  - **Full access**: no routine prompts. Catastrophic operations (for example
+    disk format/partition commands, system-wide recursive deletes, drive-root
+    or profile deletes, shutdown/restart) still emit a separate confirmation
+    Permission event; chat-scoped "allow for chat" never applies to
+    catastrophic actions.
+- Switching to Full access requires a one-time confirmation dialog and keeps a
+  persistent visible badge. The command palette's `permissions` action only
+  cycles Ask ↔ Approve for me; Full access must go through the composer
+  confirmation.
+- Plan mode is read-only for the workspace: only read/list/search, `ask_user`
+  and `todo_write` (plus plan output) are allowed; writes, commands, browser
+  and web tools are blocked. Plan cards offer Approve and build / Revise;
+  Approve turns plan mode off and queues one build turn.
+- Checkpoints snapshot files a turn is about to touch under the app data
+  folder before mutation, keyed by chat and turn. Restore puts files back and
+  deletes files created by the turn, without requiring git. Reject in the
+  Changes tab restores that file from its turn checkpoint.
+- Additional features: `@file` fuzzy mentions (`.gitignore`-aware), slash
+  commands `/new /model /clear /compact /plan /init /settings`, context meter
+  with automatic compaction around 80% and `/compact`, export chat as Markdown,
+  Ctrl+K command palette, and drag/drop images to vision-capable models only.
 
-## Right panel
+## Right panel, browser and terminal
 
-- The right panel has Todo, Browser, Changes and Terminal tabs. It is available
-  only with a real chat; opening it from a draft creates the chat first, so every
-  control is functional immediately.
-- The Browser tab is a real Tauri child webview, not an iframe. It has an address
-  bar, back, forward, reload, open-in-system-browser and a loading indicator. It
-  accepts HTTPS, localhost and local HTML files.
-- The child webview paints above the main DOM. It is hidden whenever another
-  panel tab is active, Settings or the command palette is open, a modal is open,
-  or the window is not showing. Its bounds follow the browser content element.
-- The agent can open a URL with `browser_open`. Localhost URLs printed by a
-  command open the Browser tab automatically. While a localhost page is active,
-  `file-changed` events reload it after a short debounce so a dev server refresh
-  does not race a half-written file.
-- Changes shows one row per file with additions/deletions. Clicking a row opens
-  the diff. Accept marks the change accepted. Reject restores that file from the
-  turn checkpoint and marks the change reverted; it refuses while a turn is
-  running.
+- Browser tab is a real Tauri child webview (not an iframe) with address bar,
+  back, forward, reload, open external and loading indicator. It accepts HTTPS,
+  localhost and local HTML files. Agent `browser_open` can navigate it. A
+  localhost URL discovered in command output opens the Browser tab
+  automatically and reloads on confirmed project changes. The child webview
+  is positioned over the browser content area and hidden when another tab,
+  Settings, the palette or a modal covers it; its `flux-browser` label is not in
+  the capability allowlist.
+- Terminal tab shows live output, one session per command/background process,
+  Stop for the process tree, and a prompt for user commands through the same
+  Rust terminal service. Background sessions remain tracked; running
+  processes are terminated on app exit.
 
-## Terminal
+## Languages and settings
 
-- The Terminal tab runs commands through the same backend terminal service as
-  the agent, so output is shared and both sides can stop a process tree.
-- Sessions are polled every four seconds so the tab also picks up commands the
-  agent started while the tab was closed. Output is buffered in SQLite and can be
-  cleared without deleting the session record.
-
-## Languages
-
-- Locales are `en-US`, `pt-BR` and `es-ES`, stored as flat JSON. Language changes
-  re-render instantly from settings; no restart is needed. Provider model replies
-  are never translated.
-- The custom dropdown is a listbox with keyboard navigation rather than a native
-  `<select>`, so it matches the rest of the interface.
+- Locales are flat JSON under `src/locales`: `en-US`, `pt-BR` and `es-ES`.
+  Settings offer Default, English (US), Português (Brasil) and Español (España)
+  and apply instantly with no restart. All UI labels live in locale files,
+  missing keys fall back to English, and missing-key warnings are dev-only.
+  Locale key parity is enforced by checking the three files (575 keys).
+- Settings writes are atomic/validated in Rust; backend-managed fields
+  (window/panel/browser state, last chat) are preserved when the frontend saves
+  a settings patch.
+- Chats → Delete all chats asks for confirmation, warns that project files are
+  not deleted, asks again if a chat is active/running, and keeps provider
+  credentials. Copy diagnostics contains only version, commit, OS and WebView2.
 
 ## Updates and releases
 
-- App version is `MAJOR.MINOR.BUILD`. `VERSION` contains the hand-bumped
-  `MAJOR.MINOR`; the build number is the commit count on `main` (or the
-  `FLUX_BUILD_NUMBER`/`FLUX_VERSION` environment overrides in CI).
-- `build.ps1` stamps the version and build metadata into `package.json`,
-  `Cargo.toml`, `tauri.conf.json`, and the Rust `option_env!` values, then runs
-  the Tauri build. It copies the executable and the NSIS installer into `dist`.
-- `FLUX_SOURCE_URL` drives both the `option_env!` metadata and, through
-  `build.ps1`, the updater endpoint written into `tauri.conf.json` for the build.
-  Local builds keep the placeholder `OWNER/REPO`, so `updates_url()` returns
-  `None` and the About tab says updates are not configured instead of failing
-  silently.
-- Signed updater artifacts require a Tauri signing key. `build.ps1` uses
-  `TAURI_SIGNING_PRIVATE_KEY` (and its password) from the environment, or a local
-  ignored `.secrets/updater.key` for development. Without a key it builds the app
-  and installer unsigned instead of failing.
-- The public key in `tauri.conf.json` belongs to the keypair in `.secrets/`
-  (ignored). The release workflow must receive that same private key and password
-  as repository secrets; a different key would make every update fail signature
-  verification.
-- `latest.json` is generated next to the installer when a signature exists. The
-  GitHub workflow publishes `Flux.exe`, `Installer.exe`, `Installer.exe.sig` and
-  `latest.json` on every release.
-- Update checks run at launch, every six hours, and from **Check for updates**.
-  With automatic updates on, the update downloads in the background, verifies
-  the signature and shows **Restart and install**. Flux does not restart while an
-  agent turn is running; the user can stop the turn first. With automatic updates
-  off, Flux only reports the version and offers **Update now**.
-- The release workflow sets `FLUX_SOURCE_URL` to the repository so each build
-  points at its own release feed. The app never contains a GitHub token.
+- Version is `MAJOR.MINOR.BUILD`: `VERSION` stores `MAJOR.MINOR` (currently
+  `0.1`), and BUILD is `git rev-list --count HEAD` (currently 6 for the local
+  build, giving `0.1.6`). `build.ps1` stamps the resolved version into
+  `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and the
+  Rust build env, plus `FLUX_COMMIT` and `FLUX_BUILD_DATE`.
+- The actual configured Git remote is
+  `https://github.com/imbirat/Flux-Code.git` (normalized to
+  `https://github.com/imbirat/Flux-Code`). `build.ps1` resolves the source URL
+  from `FLUX_SOURCE_URL` or the checkout's `origin` remote and refuses to
+  continue with a placeholder `OWNER/REPO` URL. `src-tauri/build.rs` does the
+  same at compile time (env → git origin → the real configured repository as
+  archive fallback). About shows that repository link and the updater endpoint
+  is `https://github.com/imbirat/Flux-Code/releases/latest/download/latest.json`.
+- `build.ps1` builds the app and NSIS installer without launching either, then
+  writes the fixed lower-case release contract:
+  - `release/fluxcode.exe`
+  - `release/fluxinstaller.exe`
+  - `release/fluxinstaller.exe.sig` (signed builds only)
+  - `release/latest.json` (signed builds only, URL `.../fluxinstaller.exe`)
+  - `release/SHA256SUMS.txt`
+  It verifies both executables exist, start with `MZ`, report ProductName
+  `Flux Code` and have the expected FileVersion. It does not use `dist/` as a
+  release contract; `dist/` remains frontend build output only.
+- Signed builds come from `TAURI_SIGNING_PRIVATE_KEY` and
+  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` in the environment (CI secrets only;
+  no private key is stored in the repo). Local builds without the key are
+  intentionally usable: `-Unsigned` (or any build without the key) disables
+  updater artifacts and leaves no stale signature/manifest behind. The public
+  updater key stays embedded in `tauri.conf.json`.
+- GitHub Actions on push to `main` (or manual dispatch) checks the origin
+  remote matches `FLUX_SOURCE_URL`, refuses to publish if either signing secret
+  is missing, builds with `FLUX_VERSION=vMAJOR.MINOR.BUILD`, verifies the new
+  release assets and metadata, rejects obsolete `Flux.exe`/`Installer.exe`
+  names, creates tag `vMAJOR.MINOR.BUILD`, writes release notes and publishes
+  only the new assets. Commits containing `[skip release]` skip automatic
+  publication.
+- Update checks run at launch, every 6 hours and from **Check for updates**;
+  versions compare numerically. With auto-update on (default), an available
+  update is downloaded and signature-verified in the background and noted in
+  localStorage (`flux.pendingUpdate`, `flux.lastReleaseNotes`). On the next
+  launch, if auto-update is on and no agent turn or command is active, the
+  app downloads/verifies and installs the pending update (Windows launches the
+  installer and exits). Otherwise the UI notifies and offers **Update now**,
+  which downloads if needed and installs only after checking
+  `has_active_work`. Turns and running commands are never interrupted.
+- Signature failures are classified and shown clearly with pending state
+  cleared; offline/network check failures stay quiet (muted status, no toast).
+  The Tauri updater plugin verifies the minisign signature against the embedded
+  public key before installing. The Settings sidebar shows an update dot while
+  an update is available/downloading/ready/installing. About shows the Updates
+  block first, then logo/name/version/commit/build date/source link/release
+  notes and Copy diagnostics.
 
 ## Installer
 
-- NSIS per-user install (`currentUser`), no admin prompt, into
-  `%LOCALAPPDATA%\Programs\Flux`. Start menu folder `Flux`. The finish page offers
-  **Launch Flux** and an optional desktop shortcut; the uninstaller is registered
-  in Apps & features.
-- Tauri's default current-user path is `%LOCALAPPDATA%\<product>`. To match the
-  requested `Programs\Flux` location, `src-tauri/installer/installer.nsi` is a
-  pinned copy of the Tauri CLI 2.13.1 template with only that default path
-  changed. Upgrade notes are in the file header.
-- The uninstall confirmation page shows Tauri's **Delete app data** checkbox.
-  Chats and settings stay on disk unless it is ticked. `Documents\Project` is
-  never removed by the uninstaller.
-- The installer hook creates `Documents\Project` if it does not exist and leaves
-  an existing folder untouched.
-- WebView2 uses Tauri's downloaded bootstrapper with silent install, so a machine
-  without the runtime can still install Flux.
-- Installer artwork is generated from the same geometric mark with
-  `src-tauri/installer/make-assets.ps1`. The header and sidebar are flat
-  black/white, not gradients.
+- NSIS per-user install (`currentUser`, no admin prompt) into
+  `%LOCALAPPDATA%\Programs\Flux Code`. Start menu folder and shortcut are
+  **Flux Code**; the finish page offers "Launch Flux Code" and an optional
+  desktop shortcut; a normal uninstaller is registered under Apps & features.
+  Tauri's WebView2 bootstrapper is silent and only runs when WebView2 is
+  missing (minimum `110.0.1531.0`).
+- `src-tauri/installer/installer.nsi` is a pinned copy of the Tauri CLI 2.13.1
+  template. Changes are documented in its header: default install path
+  `Programs\Flux Code`, legacy `Programs\Flux` install paths are not restored
+  on upgrade (the new default is used without running any old uninstaller),
+  uninstall confirm text explains the full scope of data removal, and the
+  opt-in checkbox is labeled "Also remove my data".
+- Uninstall removes the app and its shortcuts/registry entry. By default it
+  keeps `%APPDATA%\com.flux.code` (SQLite chats, settings, checkpoints, logs,
+  system prompt), `%LOCALAPPDATA%\com.flux.code` caches, Windows Credential
+  Manager provider keys and `Documents\fluxprojects`. If the user ticks "Also
+  remove my data" (or passes `/DELETEAPPDATA`, never during an `/UPDATE`), the
+  Tauri uninstaller removes `%APPDATA%\com.flux.code` and
+  `%LOCALAPPDATA%\com.flux.code` (local chats, settings, checkpoints, logs and
+  app caches). Provider keys and Documents project files are still kept. The
+  uninstall confirmation page states this scope explicitly.
+- `src-tauri/installer/hooks.nsh` sets the finish-page run label to
+  "Launch Flux Code" and, post-install, resolves the real Documents known
+  folder (`GetKnownFolderPath` for `FDD39AD0-238F-46AF-ADB4-6C85480369C7`,
+  fallback `$DOCUMENTS`) and calls `CreateDirectory` for `fluxprojects`, which
+  is a no-op when the folder already exists and never deletes contents.
+- Installer artwork (`header.bmp`, `sidebar.bmp`) is generated by
+  `src-tauri/installer/make-assets.ps1` from the approved logo's generated
+  `src-tauri/icons/icon.png`, matching the approved dark/blue identity.
+- Legacy release outputs `dist/Flux.exe`, `dist/Installer.exe`,
+  `dist/Installer.exe.sig`, `dist/latest.json` and `dist/SHA256SUMS.txt` were
+  retired; only frontend outputs remain in `dist/`. Installed user data,
+  chats, keys, settings and `Documents\fluxprojects` were not removed. The old
+  uninstaller was not run.
 
-## Out of scope for v1
+## UI research sources (accessed 2026-12-20)
 
-- Accounts, cloud sync, plugins and MCP are intentionally absent.
-- There is no web-search-provider tool. The agent can fetch a known URL with
-  `web_fetch`; it cannot run a search engine query through a provider API.
-- No live provider key was available while building, so provider chat, live
-  model-list validation, the real child webview, and a signed auto-update were
-  not exercised end to end. The code compiles and the local UI/build were
-  smoke-tested; those integrations need a key and a real GitHub release to
-  verify.
+Official Codex desktop documentation was reviewed only for interaction
+patterns and information architecture; no Codex branding, logos, copy,
+account, billing or cloud features were copied.
+
+- https://learn.chatgpt.com/docs/windows/windows-app — Windows app surface,
+  sidebar/chat/navigation conventions and desktop behavior.
+- https://learn.chatgpt.com/docs/changelog — current desktop capabilities and
+  recent UI changes.
+- https://learn.chatgpt.com/docs/models?surface=app — model picker grouping,
+  capability display and effort controls.
+- https://learn.chatgpt.com/docs/permission-modes — permission selector labels,
+  explanations, approval cards and mode behavior.
+- https://learn.chatgpt.com/docs/app/commands — slash commands, keyboard
+  shortcuts and composer interactions.
+
+## Verification status and intentionally unverified items
+
+- `cargo test --manifest-path src-tauri/Cargo.toml`: 42 passed, 0 failed
+  (SSE/provider fixture parsers, effort mapping/detection, permission rules,
+  path traversal/symlink/junction safety, Documents project folder creation,
+  database migration/backup/failure behavior, source/updater URL metadata,
+  and optional web-search provider registry/vault namespacing).
+- `tsc --noEmit` and `npm.cmd run build` pass; the production frontend builds
+  into `dist/` (frontend assets only: `index.html`, `browser-empty.html` and
+  `assets/`).
+- The redesigned composer, model picker, effort slider and settings screens
+  were rendered in headless Edge against a temporary mock of the Tauri IPC
+  bridge (kept outside the repository, no production code changed for it) in
+  dark/light themes and en-US/pt-BR, and inspected against the reference
+  screenshots. Computed geometry confirmed the 734px composer box and 20px
+  radius, 12px-inset context strip, 254px popovers, 28px send button,
+  24px slider track with 28px thumb, 260px settings rail, `#171819` settings
+  surface, `#2a2e35` selected nav row, `#304f7e` disabled send color and
+  hairline-separated settings rows. Real Tauri event/IPC behavior and native
+  WebView2 font rasterization still need a desktop smoke test on a machine
+  with a display.
+- `build.ps1 -SkipInstall -Unsigned` (run via `powershell -ExecutionPolicy
+  Bypass`) produced `release/fluxcode.exe` (11,780,096 bytes) and
+  `release/fluxinstaller.exe` (5,906,510 bytes) for `0.1.6`, plus
+  `release/SHA256SUMS.txt`. Both are Windows executables (MZ header) with
+  ProductName `Flux Code`, FileDescription `Flux Code` and FileVersion
+  `0.1.6`; unsigned mode intentionally produced no `.sig`/`latest.json`.
+  Signed release builds and CI publication were not run because the
+  repository has no real signing secrets available in this environment.
+- Installer behavior was verified in isolated local tests without running the
+  old installer/uninstaller or deleting real user data:
+  - Fresh silent install with `/D=<temp dir>`: exit 0, installed `fluxcode.exe`
+    and `uninstall.exe`, no legacy `Flux.exe`, registered uninstaller metadata
+    (DisplayName/Publisher Flux Code, version 0.1.6, MainBinaryName
+    `fluxcode.exe`), created Start menu `Flux Code` and desktop shortcuts
+    targeting the installed app, and created empty `Documents\fluxprojects`
+    via the known-folder hook.
+  - Reinstall over the temp install preserved an existing marker file under
+    `Documents\fluxprojects`.
+  - Default silent uninstall removed the temp app folder, registry key and
+    shortcuts while leaving `Documents\fluxprojects`, the existing
+    `%APPDATA%\com.flux.code` tree (hash snapshot) and credential-manager
+    targets unchanged.
+  - Simulated older installed version (0.1.0 uninstall registry entry and
+    `Programs\Flux` folder with legacy `Flux.exe`; no old installer or old
+    uninstaller executed): the new installer installed to the default
+    `%LOCALAPPDATA%\Programs\Flux Code`, updated registry metadata, left the
+    legacy folder untouched, and preserved `Documents\fluxprojects`,
+    `%APPDATA%\com.flux.code` and credential targets. Default uninstall after
+    the upgrade removed the new install/shortcuts/registry key and kept all
+    user data; test-only artifacts were cleaned up afterwards.
+  - Generated NSIS script (`src-tauri/target/release/nsis/x64/installer.nsi`)
+    was checked to contain the uninstall scope text, "Also remove my data"
+    label override and "Launch Flux Code" finish-page define.
+- The opt-in "Also remove my data" deletion path was inspected statically
+  (Tauri uninstaller condition `$DeleteAppDataCheckboxState = 1` and
+  `$UpdateMode <> 1`, deleting `$APPDATA\com.flux.code` and
+  `$LOCALAPPDATA\com.flux.code`) but not executed against the real user
+  profile, because doing so would delete the existing user's data. Provider
+  keys in Windows Credential Manager and `Documents\fluxprojects` are outside
+  that deletion scope and are stated as kept in the confirmation text.
+- Not exercised end-to-end in this environment: live provider key validation
+  and chat streaming (no API keys), the real child webview and localhost
+  auto-open/reload behavior, signed update download/install and tampered
+  update rejection against a real release feed, live WebView2 bootstrapper
+  download (WebView2 is present; only the detection path applies here), and
+  GitHub Actions release publishing. Those paths are implemented and
+  unit-tested where possible, but need real keys/a real signed release to
+  confirm live.

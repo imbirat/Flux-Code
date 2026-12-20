@@ -4,19 +4,173 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::{json, Value};
 use std::path::Path;
 
+/// Current SQLite schema version stored in `PRAGMA user_version`.
+pub const SCHEMA_VERSION: i64 = 2;
+
 pub fn open(path: &Path) -> AppResult<Connection> {
-    let conn = Connection::open(path)?;
-    conn.pragma_update(None, "journal_mode", "WAL")?;
-    conn.pragma_update(None, "foreign_keys", "ON")?;
-    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    let existed = std::fs::metadata(path)
+        .map(|meta| meta.len() > 0)
+        .unwrap_or(false);
+    let mut conn = Connection::open(path).map_err(|err| {
+        AppError::new(
+            "database-open",
+            "Flux Code could not open its local database. Your data was not deleted.",
+        )
+        .with_detail(format!("{}: {err}", path.display()))
+    })?;
+    conn.pragma_update(None, "journal_mode", "WAL")
+        .map_err(|err| database_file_error("prepare", path, err))?;
+    conn.pragma_update(None, "foreign_keys", "ON")
+        .map_err(|err| database_file_error("prepare", path, err))?;
+    conn.pragma_update(None, "synchronous", "NORMAL")
+        .map_err(|err| database_file_error("prepare", path, err))?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
-    migrate(&conn)?;
+    migrate(&mut conn, path, existed)?;
     Ok(conn)
 }
 
-fn migrate(conn: &Connection) -> AppResult<()> {
-    conn.execute_batch(
-        r#"
+fn database_file_error(action: &str, path: &Path, err: rusqlite::Error) -> AppError {
+    AppError::new(
+        "database-open",
+        format!(
+            "Flux Code could not {action} its local database at {}. Your data was not deleted. Check that the file is not read-only or locked by another program, then restart.",
+            path.display()
+        ),
+    )
+    .with_detail(err.to_string())
+}
+
+fn has_user_tables(conn: &Connection) -> AppResult<bool> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+fn migrate(conn: &mut Connection, db_path: &Path, existed: bool) -> AppResult<()> {
+    let stored_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let has_tables = has_user_tables(conn)?;
+
+    // Databases created before schema versioning have user_version = 0 but
+    // already contain the v1 tables. Treat them as v1 and only apply the newer
+    // migrations, never recreating or dropping their data.
+    let current = if stored_version == 0 && has_tables {
+        1
+    } else {
+        stored_version
+    };
+
+    if current > SCHEMA_VERSION {
+        return Err(AppError::new(
+            "db-newer",
+            format!(
+                "Your Flux Code database uses schema version {current}, but this build only supports version {SCHEMA_VERSION}. Your data was not changed. Install the newer Flux Code version that created it, or restore a compatible backup, then restart. Database: {}",
+                db_path.display()
+            ),
+        ));
+    }
+    if current == SCHEMA_VERSION {
+        return Ok(());
+    }
+
+    let backup = if existed && has_tables {
+        Some(backup_database(conn, db_path, current, SCHEMA_VERSION)?)
+    } else {
+        None
+    };
+
+    for target in (current + 1)..=SCHEMA_VERSION {
+        if let Err(err) = apply_migration(conn, target) {
+            tracing::error!(
+                "database migration to schema {} failed: {} ({:?})",
+                target,
+                err.message,
+                err.detail
+            );
+            let recovery = match &backup {
+                Some(path) => format!(
+                    "A backup of your database from before the upgrade was saved to {}. Restore that backup or reinstall the previous Flux Code version, then restart.",
+                    path.display()
+                ),
+                None => "No existing database contents were changed. Free some disk space or fix the folder permissions, then restart.".to_string(),
+            };
+            return Err(AppError::new(
+                "db-migration",
+                format!(
+                    "Flux Code could not upgrade its local database to schema version {SCHEMA_VERSION}. Your database was not erased. {recovery}"
+                ),
+            )
+            .with_detail(format!(
+                "Migration step {target} failed: {} {}",
+                err.message,
+                err.detail.unwrap_or_default()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn backup_database(
+    conn: &Connection,
+    db_path: &Path,
+    from_version: i64,
+    to_version: i64,
+) -> AppResult<std::path::PathBuf> {
+    let backup_dir = db_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("backups");
+    std::fs::create_dir_all(&backup_dir).map_err(|err| {
+        AppError::new(
+            "db-backup",
+            format!(
+                "Flux Code could not create the database backup folder at {}. The upgrade was stopped before your database was changed. Check folder permissions and free space, then restart.",
+                backup_dir.display()
+            ),
+        )
+        .with_detail(err.to_string())
+    })?;
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S-%3f");
+    let backup_path = backup_dir.join(format!(
+        "flux-schema-v{from_version}-to-v{to_version}-{stamp}.db"
+    ));
+    conn.execute(
+        "VACUUM INTO ?1",
+        params![backup_path.to_string_lossy().to_string()],
+    )
+    .map_err(|err| {
+        AppError::new(
+            "db-backup",
+            format!(
+                "Flux Code could not back up its local database before upgrading it. The upgrade was stopped and your database was not changed. Check free space and permissions for {}, then restart.",
+                backup_dir.display()
+            ),
+        )
+        .with_detail(err.to_string())
+    })?;
+    Ok(backup_path)
+}
+
+fn apply_migration(conn: &mut Connection, target: i64) -> AppResult<()> {
+    let tx = conn.unchecked_transaction()?;
+    match target {
+        1 => tx.execute_batch(BASE_SCHEMA)?,
+        2 => tx.execute_batch(V2_INDEXES)?,
+        other => {
+            return Err(AppError::new(
+                "db-migration",
+                format!("Unknown database schema migration {other}."),
+            ))
+        }
+    }
+    tx.pragma_update(None, "user_version", target)?;
+    tx.commit()?;
+    Ok(())
+}
+
+const BASE_SCHEMA: &str = r#"
         CREATE TABLE IF NOT EXISTS settings (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             json TEXT NOT NULL
@@ -113,10 +267,13 @@ fn migrate(conn: &Connection) -> AppResult<()> {
             messages_removed INTEGER NOT NULL,
             created_at INTEGER NOT NULL
         );
-        "#,
-    )?;
-    Ok(())
-}
+"#;
+
+const V2_INDEXES: &str = r#"
+        CREATE INDEX IF NOT EXISTS idx_messages_chat_turn ON messages(chat_id, turn_id);
+        CREATE INDEX IF NOT EXISTS idx_checkpoints_path ON checkpoints(chat_id, path);
+        CREATE INDEX IF NOT EXISTS idx_changes_turn ON changes(chat_id, turn_id);
+"#;
 
 pub fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -825,4 +982,154 @@ pub fn latest_compaction(conn: &Connection, chat_id: &str) -> AppResult<Option<C
     )
     .optional()
     .map_err(AppError::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn temp_db(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "flux-db-test-{name}-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("flux.db")
+    }
+
+    fn user_version(conn: &Connection) -> i64 {
+        conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn fresh_database_migrates_to_latest_without_backup() {
+        let path = temp_db("fresh");
+        let conn = open(&path).expect("open fresh database");
+        assert_eq!(user_version(&conn), SCHEMA_VERSION);
+        let index: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_messages_chat_turn'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(index, 1);
+        assert!(!path.parent().unwrap().join("backups").exists());
+        drop(conn);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn legacy_unversioned_database_is_backed_up_and_preserved() {
+        let path = temp_db("legacy");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(BASE_SCHEMA).unwrap();
+            conn.execute(
+                "INSERT INTO chats (id, title, created_at, updated_at) VALUES ('c1', 'Keep me', 1, 1)",
+                [],
+            )
+            .unwrap();
+            assert_eq!(user_version(&conn), 0);
+        }
+        let conn = open(&path).expect("upgrade legacy database");
+        assert_eq!(user_version(&conn), SCHEMA_VERSION);
+        let title: String = conn
+            .query_row("SELECT title FROM chats WHERE id = 'c1'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(title, "Keep me");
+        let index: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_changes_turn'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(index, 1);
+        let backups: Vec<_> = std::fs::read_dir(path.parent().unwrap().join("backups"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert!(backups[0].file_name().to_string_lossy().contains("v1-to-v2"));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn newer_database_is_rejected_without_changes() {
+        let path = temp_db("newer");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE future_data (value TEXT); INSERT INTO future_data VALUES ('safe'); PRAGMA user_version = 99;").unwrap();
+        }
+        let err = match open(&path) {
+            Ok(_) => panic!("newer schema must be rejected"),
+            Err(err) => err,
+        };
+        assert_eq!(err.code, "db-newer");
+        assert!(err.message.contains("was not changed"));
+        assert!(!path.parent().unwrap().join("backups").exists());
+        let conn = Connection::open(&path).unwrap();
+        assert_eq!(user_version(&conn), 99);
+        let value: String = conn
+            .query_row("SELECT value FROM future_data", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(value, "safe");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn failed_migration_keeps_database_and_reports_backup() {
+        let path = temp_db("failed");
+        {
+            let conn = Connection::open(&path).unwrap();
+            // Looks like an old database but is missing the tables the v2
+            // indexes need, so the index migration fails.
+            conn.execute_batch(
+                "CREATE TABLE chats (id TEXT PRIMARY KEY, title TEXT);
+                 INSERT INTO chats (id, title) VALUES ('c1', 'Still here');",
+            )
+            .unwrap();
+        }
+        let err = match open(&path) {
+            Ok(_) => panic!("broken schema must fail migration"),
+            Err(err) => err,
+        };
+        assert_eq!(err.code, "db-migration");
+        assert!(err.message.contains("not erased"));
+        assert!(err.message.contains("backup"));
+        let backup_dir = path.parent().unwrap().join("backups");
+        let backups: Vec<_> = std::fs::read_dir(&backup_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(backups.len(), 1);
+        let backup = Connection::open(backups[0].path()).unwrap();
+        let title: String = backup
+            .query_row("SELECT title FROM chats WHERE id = 'c1'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(title, "Still here");
+        drop(backup);
+
+        let original = Connection::open(&path).unwrap();
+        assert_eq!(user_version(&original), 0);
+        let title: String = original
+            .query_row("SELECT title FROM chats WHERE id = 'c1'", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(title, "Still here");
+        let index: i64 = original
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_messages_chat_turn'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(index, 0);
+        drop(original);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
 }

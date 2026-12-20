@@ -29,6 +29,7 @@ import type {
   PermissionDecision,
   TodoItem,
 } from "./lib/types";
+import { X } from "lucide-react";
 import { basename } from "./lib/utils";
 import { BrandMark } from "./components/Brand";
 import { ChatView } from "./components/ChatView";
@@ -225,9 +226,12 @@ function WorkspaceApp({
   const [draftPlanMode, setDraftPlanMode] = useState(settings.planMode);
   const [choice, setChoice] = useState<ModelChoice | null>(initialChoice);
   const [composerReset, setComposerReset] = useState(0);
+  const [firstRunNotice, setFirstRunNotice] = useState(
+    bootstrap.documentsProjectCreated,
+  );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] =
-    useState<SettingsSection>("appearance");
+    useState<SettingsSection>("general");
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [fluxRequest, setFluxRequest] = useState(0);
   const [browserNavigation, setBrowserNavigation] = useState<{
@@ -709,6 +713,11 @@ function WorkspaceApp({
     setSettingsOpen(true);
   }, []);
 
+  const openSettingsSection = useCallback((section: SettingsSection) => {
+    setSettingsSection(section);
+    setSettingsOpen(true);
+  }, []);
+
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);
   }, []);
@@ -1132,9 +1141,11 @@ function WorkspaceApp({
           togglePlan();
           break;
         case "permissions":
+          // Full access always requires the explicit confirmation dialog in
+          // the composer, so the palette only cycles safe profiles.
           applySettings({
             permissionMode:
-              settingsRef.current.permissionMode === "ask" ? "full" : "ask",
+              settingsRef.current.permissionMode === "ask" ? "approve" : "ask",
           });
           break;
         case "compact":
@@ -1171,7 +1182,7 @@ function WorkspaceApp({
       newChat,
       notify,
       openPanelTab,
-      openSettings,
+      openSettingsSection,
       selectChat,
       t,
       togglePanel,
@@ -1181,10 +1192,22 @@ function WorkspaceApp({
   );
 
   const overlayOpen = useOverlayOpen();
+  const isBusy = useCallback(async () => {
+    if (
+      Object.values(sessionsRef.current).some((session) => session.sending)
+    ) {
+      return true;
+    }
+    try {
+      return await api.hasActiveWork();
+    } catch {
+      return true;
+    }
+  }, []);
   const updater = useUpdater({
     app: bootstrap.app,
     autoUpdate: settings.autoUpdate,
-    canInstall: true,
+    isBusy,
   });
   const updateAvailable =
     updater.configured &&
@@ -1416,6 +1439,24 @@ function WorkspaceApp({
         />
 
         <div className="main">
+          {firstRunNotice && bootstrap.documentsProjectCreated ? (
+            <div className="first-run-notice" role="status">
+              <span>
+                {t("chat.firstRunFolderCreated", {
+                  path: bootstrap.documentsProject,
+                })}
+              </span>
+              <button
+                type="button"
+                className="first-run-dismiss"
+                aria-label={t("common.dismiss")}
+                title={t("common.dismiss")}
+                onClick={() => setFirstRunNotice(false)}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          ) : null}
           {activeId && !currentChat ? (
             <div className="chat-loading">
               <Spinner size={18} />
@@ -1436,7 +1477,7 @@ function WorkspaceApp({
                 onExport={() => void exportChat()}
                 onSuggestion={(text) => composerRef.current?.insert(text)}
                 hasModels={composerModels.length > 0}
-                onOpenSettings={openSettings}
+                onOpenSettings={() => openSettingsSection("providers")}
                 onPlanApproved={handlePlanApproved}
                 onRevisePlan={() => composerRef.current?.focus()}
                 onEnsureChat={ensureChat}
@@ -1466,7 +1507,7 @@ function WorkspaceApp({
                   applySettings({ permissionMode: mode })
                 }
                 onPickFolder={(path) => void chooseFolder(path)}
-                onOpenSettings={openSettings}
+                onOpenSettings={() => openSettingsSection("providers")}
                 onCommand={handleCommand}
               />
             </>
@@ -1512,6 +1553,7 @@ function WorkspaceApp({
           onDataChanged={refreshData}
           appInfo={bootstrap.app}
           appData={bootstrap.appData}
+          defaultFolder={bootstrap.defaultFolder}
           updater={{
             configured: updater.configured,
             state: updater.state,

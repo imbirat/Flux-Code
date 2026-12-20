@@ -274,8 +274,11 @@ async fn pump<R: tokio::io::AsyncRead + Unpin>(
     loop {
         match lines.next_line().await {
             Ok(Some(line)) => {
-                let line = if line.len() > 8000 {
-                    format!("{}…\n", &line[..8000])
+                let line = if line.chars().count() > 8000 {
+                    format!(
+                        "{}…\n",
+                        line.chars().take(8000).collect::<String>()
+                    )
                 } else {
                     format!("{line}\n")
                 };
@@ -358,6 +361,37 @@ pub async fn kill_tree(pid: u32) {
             .args(["-TERM", &pid.to_string()])
             .status()
             .await;
+    }
+}
+
+/// Kills every process tree that Flux started and still considers running.
+/// Called when the app exits so background dev servers do not become orphans.
+pub fn kill_all_running(state: &AppState) {
+    let pids: Vec<u32> = state
+        .terminal
+        .lock()
+        .map(|map| {
+            map.values()
+                .filter(|runtime| runtime.status == "running")
+                .filter_map(|runtime| runtime.pid)
+                .collect()
+        })
+        .unwrap_or_default();
+    for pid in pids {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .creation_flags(0x08000000)
+                .status();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .status();
+        }
     }
 }
 

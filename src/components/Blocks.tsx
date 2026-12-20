@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
 import {
-  Brain,
   Check,
   ChevronDown,
   ChevronRight,
@@ -104,44 +103,6 @@ export function DiffView({ diff }: { diff: string }) {
           </div>
         );
       })}
-    </div>
-  );
-}
-
-export function ReasoningBlock({
-  text,
-  durationMs,
-  streaming,
-}: {
-  text: string;
-  durationMs?: number;
-  streaming?: boolean;
-}) {
-  const { t } = useI18n();
-  const [open, setOpen] = useState(false);
-  if (!text.trim()) return null;
-  return (
-    <div className="reasoning">
-      <button
-        type="button"
-        className="reasoning-head"
-        onClick={() => setOpen((value) => !value)}
-        aria-expanded={open}
-      >
-        <Brain size={13} />
-        {streaming ? (
-          <span className="shimmer-text">{t("chat.thinkingNow")}</span>
-        ) : (
-          <span>
-            {t("chat.thoughtDone", {
-              duration: formatDuration(durationMs ?? 0),
-            })}
-          </span>
-        )}
-        <span className="spacer" />
-        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-      </button>
-      {open ? <div className="reasoning-body">{text}</div> : null}
     </div>
   );
 }

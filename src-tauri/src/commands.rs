@@ -22,6 +22,7 @@ fn state_of(state: &State<'_, Arc<AppState>>) -> Arc<AppState> {
 
 #[tauri::command]
 pub fn bootstrap(state: State<'_, Arc<AppState>>) -> AppResult<Bootstrap> {
+    state.ensure_db_ready()?;
     let db = state.lock_db();
     let settings = db::load_settings(&db);
     let chats = db::list_chats(&db)?;
@@ -36,6 +37,7 @@ pub fn bootstrap(state: State<'_, Arc<AppState>>) -> AppResult<Bootstrap> {
         app: appinfo::app_info(),
         default_folder: state.paths.default_folder.to_string_lossy().to_string(),
         documents_project: state.paths.documents_project.to_string_lossy().to_string(),
+        documents_project_created: state.paths.documents_project_created,
         app_data: state.paths.data_dir.to_string_lossy().to_string(),
         prompt_path: state.paths.prompt_path.to_string_lossy().to_string(),
         flux_md_loaded,
@@ -45,6 +47,23 @@ pub fn bootstrap(state: State<'_, Arc<AppState>>) -> AppResult<Bootstrap> {
 #[tauri::command]
 pub fn get_app_info() -> AppInfo {
     appinfo::app_info()
+}
+
+/// True while an agent turn is running or a background terminal process is
+/// still active. The updater uses this to avoid restarting mid-work.
+#[tauri::command]
+pub fn has_active_work(state: State<'_, Arc<AppState>>) -> bool {
+    if let Ok(active) = state.active_turns.lock() {
+        if !active.is_empty() {
+            return true;
+        }
+    }
+    if let Ok(terminal) = state.terminal.lock() {
+        if terminal.values().any(|session| session.status == "running") {
+            return true;
+        }
+    }
+    false
 }
 
 #[tauri::command]
@@ -89,7 +108,7 @@ fn validate_settings(settings: &mut AppSettings) {
         settings.accent.as_str(),
         "default" | "blue" | "purple" | "red" | "white"
     ) {
-        settings.accent = "default".into();
+        settings.accent = "blue".into();
     }
     if !matches!(
         settings.language.as_str(),
@@ -97,7 +116,10 @@ fn validate_settings(settings: &mut AppSettings) {
     ) {
         settings.language = "default".into();
     }
-    if !matches!(settings.permission_mode.as_str(), "ask" | "full") {
+    if !matches!(
+        settings.permission_mode.as_str(),
+        "ask" | "approve" | "full"
+    ) {
         settings.permission_mode = "ask".into();
     }
     if !matches!(
@@ -1040,6 +1062,93 @@ pub fn disconnect_provider(
     providers::keys::delete_key(&provider_id)?;
     let db = state.lock_db();
     Ok(providers::provider_infos(&db))
+}
+
+fn search_provider_infos() -> Vec<SearchProviderInfo> {
+    providers::search::PROVIDERS
+        .iter()
+        .map(|def| SearchProviderInfo {
+            id: def.id.to_string(),
+            name: def.name.to_string(),
+            key_url: def.key_url.to_string(),
+            connected: providers::search::active_key(def.id).is_some(),
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub fn get_search_providers() -> Vec<SearchProviderInfo> {
+    search_provider_infos()
+}
+
+async fn validate_search_key(state: &AppState, id: &str, key: &str) -> AppResult<()> {
+    let response = if id == "brave" {
+        state
+            .http
+            .get("https://api.search.brave.com/res/v1/web/search")
+            .header("X-Subscription-Token", key)
+            .header("Accept", "application/json")
+            .query(&[("q", "Flux Code"), ("count", "1")])
+            .timeout(std::time::Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(AppError::net)?
+    } else {
+        state
+            .http
+            .post("https://api.tavily.com/search")
+            .json(&json!({
+                "api_key": key,
+                "query": "Flux Code",
+                "max_results": 1,
+                "search_depth": "basic"
+            }))
+            .timeout(std::time::Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(AppError::net)?
+    };
+    let status = response.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    if matches!(status.as_u16(), 401 | 403) {
+        return Err(AppError::new(
+            "invalid-key",
+            "That key was not accepted by the search provider.",
+        ));
+    }
+    Err(AppError::new(
+        "search-provider",
+        format!("The search provider returned HTTP {}.", status.as_u16()),
+    ))
+}
+
+#[tauri::command]
+pub async fn connect_search_provider(
+    state: State<'_, Arc<AppState>>,
+    provider_id: String,
+    api_key: String,
+) -> AppResult<Vec<SearchProviderInfo>> {
+    let key = api_key.trim();
+    if key.is_empty() {
+        return Err(AppError::new("missing-key", "Paste an API key first."));
+    }
+    let def = providers::search::find(&provider_id).ok_or_else(|| {
+        AppError::new("provider-not-found", "That search provider is not supported.")
+    })?;
+    validate_search_key(state.inner().as_ref(), def.id, key).await?;
+    providers::search::set_key(def.id, key)?;
+    Ok(search_provider_infos())
+}
+
+#[tauri::command]
+pub fn disconnect_search_provider(provider_id: String) -> AppResult<Vec<SearchProviderInfo>> {
+    let def = providers::search::find(&provider_id).ok_or_else(|| {
+        AppError::new("provider-not-found", "That search provider is not supported.")
+    })?;
+    providers::search::delete_key(def.id)?;
+    Ok(search_provider_infos())
 }
 
 #[tauri::command]

@@ -11,6 +11,7 @@ pub struct AppPaths {
     pub prompt_path: PathBuf,
     pub default_folder: PathBuf,
     pub documents_project: PathBuf,
+    pub documents_project_created: bool,
 }
 
 impl AppPaths {
@@ -26,7 +27,7 @@ impl AppPaths {
         std::fs::create_dir_all(&logs_dir)?;
 
         let documents_project = documents_project_path();
-        std::fs::create_dir_all(&documents_project)?;
+        let documents_project_created = ensure_documents_project(&documents_project)?;
 
         let prompt_path = data_dir.join("system-prompt.md");
         install_default_prompt(app, &prompt_path)?;
@@ -39,6 +40,7 @@ impl AppPaths {
             prompt_path,
             default_folder: documents_project.clone(),
             documents_project,
+            documents_project_created,
         })
     }
 }
@@ -50,7 +52,49 @@ pub fn documents_dir() -> PathBuf {
 }
 
 pub fn documents_project_path() -> PathBuf {
-    documents_dir().join("Project")
+    documents_dir().join("fluxprojects")
+}
+
+/// Creates the default project folder only when it is missing. Returns true when
+/// this call created it. Existing folders and their contents are left untouched,
+/// and a non-folder at that path is reported instead of being treated as empty.
+pub fn ensure_documents_project(path: &Path) -> AppResult<bool> {
+    match path.try_exists() {
+        Ok(true) => {
+            if path.is_dir() {
+                Ok(false)
+            } else {
+                Err(AppError::new(
+                    "paths",
+                    format!(
+                        "The default project folder path exists but is not a folder: {}",
+                        path.display()
+                    ),
+                ))
+            }
+        }
+        Ok(false) => {
+            std::fs::create_dir_all(path).map_err(|err| {
+                AppError::new(
+                    "paths",
+                    format!(
+                        "Flux could not create the default project folder at {}.",
+                        path.display()
+                    ),
+                )
+                .with_detail(err.to_string())
+            })?;
+            Ok(true)
+        }
+        Err(err) => Err(AppError::new(
+            "paths",
+            format!(
+                "Flux could not check the default project folder at {}.",
+                path.display()
+            ),
+        )
+        .with_detail(err.to_string())),
+    }
 }
 
 fn install_default_prompt(app: &AppHandle, prompt_path: &Path) -> AppResult<()> {
@@ -123,7 +167,9 @@ pub fn resolve_path(root: &Path, raw: &str) -> AppResult<PathBuf> {
     }
 
     let mut resolved = if existing.exists() {
-        dunce::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf())
+        dunce::canonicalize(existing).map_err(|_| {
+            AppError::new("invalid-path", "The path could not be resolved.")
+        })?
     } else {
         normalized.clone()
     };
@@ -133,7 +179,39 @@ pub fn resolve_path(root: &Path, raw: &str) -> AppResult<PathBuf> {
         }
         resolved.push(part);
     }
+    // A path that is written as if it is inside the project must stay inside
+    // after resolving symlinks/junctions. Explicit outside paths (for example
+    // `../notes.txt` or an absolute path elsewhere) are still returned so the
+    // permission layer can ask the user about them.
+    if lexically_inside(root, &normalized) && !is_inside(root, &resolved) {
+        return Err(AppError::new(
+            "invalid-path",
+            "The path escapes the working folder through a symbolic link or junction.",
+        ));
+    }
     Ok(resolved)
+}
+
+fn lexically_inside(root: &Path, path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let norm = |p: &Path| {
+            p.to_string_lossy()
+                .replace('/', "\\")
+                .trim_end_matches('\\')
+                .to_lowercase()
+        };
+        let root = norm(&root);
+        let path = norm(path);
+        if root.is_empty() {
+            return false;
+        }
+        path == root || path.starts_with(&format!("{root}\\"))
+    }
+    #[cfg(not(windows))]
+    {
+        path.starts_with(&root)
+    }
 }
 
 pub fn canonical_root(root: &Path) -> AppResult<PathBuf> {
@@ -293,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn resolves_symlink_targets_before_the_permission_guard_checks_them() {
+    fn rejects_symlink_escapes_outside_the_workspace() {
         let base = test_root();
         let root = base.join("project");
         let outside = base.join("outside");
@@ -309,11 +387,41 @@ mod tests {
         // Windows can disable symlink creation unless Developer Mode or the
         // required privilege is enabled. Traversal coverage still runs there.
         if link_result.is_ok() {
-            let resolved = resolve_path(&root, "linked/secret.txt").unwrap();
-            assert_eq!(resolved, dunce::canonicalize(outside.join("secret.txt")).unwrap());
-            assert!(!is_inside(&root, &resolved));
+            let err = resolve_path(&root, "linked/secret.txt").unwrap_err();
+            assert_eq!(err.code, "invalid-path");
+            // Explicit outside paths are still permission-gated by the tools.
+            let explicit = resolve_path(&root, "../outside/secret.txt").unwrap();
+            assert_eq!(explicit, dunce::canonicalize(outside.join("secret.txt")).unwrap());
         }
 
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_junction_escapes_and_move_targets_outside_the_workspace() {
+        let base = test_root();
+        let root = base.join("project");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let junction = root.join("linked");
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction.to_string_lossy(),
+                &outside.to_string_lossy(),
+            ])
+            .output();
+        if let Ok(output) = status {
+            if output.status.success() {
+                assert!(resolve_path(&root, "linked/new-file.txt").is_err());
+                assert!(resolve_path(&root, "linked/nested/inside.txt").is_err());
+                assert!(resolve_path(&root, "linked").is_err());
+            }
+        }
         let _ = std::fs::remove_dir_all(base);
     }
 
@@ -326,5 +434,32 @@ mod tests {
         assert!(resolve_path(&root, "bad\0path").is_err());
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn default_documents_project_folder_uses_fluxprojects_name() {
+        let path = super::documents_project_path();
+        assert_eq!(path.file_name().and_then(|name| name.to_str()), Some("fluxprojects"));
+    }
+
+    #[test]
+    fn ensures_documents_project_in_an_isolated_folder_without_touching_existing_files() {
+        let base = test_root();
+        std::fs::create_dir_all(&base).unwrap();
+        let project = base.join("Documents").join("fluxprojects");
+
+        assert!(super::ensure_documents_project(&project).unwrap());
+        assert!(project.is_dir());
+
+        std::fs::write(project.join("notes.txt"), "keep me").unwrap();
+        assert!(!super::ensure_documents_project(&project).unwrap());
+        assert_eq!(std::fs::read_to_string(project.join("notes.txt")).unwrap(), "keep me");
+
+        let occupied = base.join("not-a-folder");
+        std::fs::write(&occupied, "file").unwrap();
+        let err = super::ensure_documents_project(&occupied).unwrap_err();
+        assert_eq!(err.code, "paths");
+
+        let _ = std::fs::remove_dir_all(base);
     }
 }

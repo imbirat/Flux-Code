@@ -1,8 +1,8 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Flux Code",
-  "mainBinaryName": "Flux",
-  "version": "0.1.0",
+  "mainBinaryName": "fluxcode",
+  "version": "0.1.6",
   "identifier": "com.flux.code",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -38,8 +38,8 @@
       "nsis"
     ],
     "createUpdaterArtifacts": true,
-    "publisher": "Flux",
-    "copyright": "© 2026 Flux",
+    "publisher": "Flux Code",
+    "copyright": "© 2026 Flux Code",
     "category": "DeveloperTool",
     "shortDescription": "A desktop coding agent with bring-your-own providers.",
     "longDescription": "Flux Code is a desktop coding agent for Windows. Chat with a model that can read, write and run code in your own folders, with permissions, checkpoints, a browser preview and a terminal.",
@@ -70,14 +70,14 @@
         "languages": [
           "English"
         ],
-        "startMenuFolder": "Flux"
+        "startMenuFolder": "Flux Code"
       }
     }
   },
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/OWNER/REPO/releases/latest/download/latest.json"
+        "https://github.com/imbirat/Flux-Code/releases/latest/download/latest.json"
       ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEVDNzZDNDQ0QUIwM0YxMkIKUldRcjhRT3JSTVIyN0tIWGRIeFZLR2pjYVRFcHZKQ0kvcmNkY1lwdmhzQURGV0F4M3kxYUZRbkcK",
       "windows": {

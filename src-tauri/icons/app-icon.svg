@@ -1,11 +1,32 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <rect width="1024" height="1024" rx="224" fill="#050505"/>
-  <g fill="none" stroke="#F2F2F2" stroke-width="68" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M372 248H248v124"/>
-    <path d="M652 248h124v124"/>
-    <path d="M776 652v124H652"/>
-    <path d="M372 776H248V652"/>
-    <path d="M430 642L604 382"/>
-  </g>
-  <circle cx="405" cy="673" r="34" fill="#F2F2F2"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">Flux Code</title>
+  <desc id="desc">A geometric blue Flux Code F mark on a dark rounded square.</desc>
+  <defs>
+    <linearGradient id="flux-blue" x1="104" y1="118" x2="405" y2="398" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#82d5ff"/>
+      <stop offset="0.48" stop-color="#3899ff"/>
+      <stop offset="1" stop-color="#526bff"/>
+    </linearGradient>
+    <linearGradient id="panel" x1="50" y1="38" x2="462" y2="478" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#171d28"/>
+      <stop offset="1" stop-color="#0b0e14"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="24" y="24" width="464" height="464" rx="118" fill="url(#panel)"/>
+  <rect x="25.5" y="25.5" width="461" height="461" rx="116.5" fill="none" stroke="#303b4a" stroke-width="3"/>
+
+  <path
+    d="M144 132h207c31 0 49 18 49 49v13H214v57h144v47H214v82h-70V132Z"
+    fill="url(#flux-blue)"
+  />
+  <path
+    d="M163 151v207"
+    fill="none"
+    stroke="#cceeff"
+    stroke-linecap="round"
+    stroke-opacity=".42"
+    stroke-width="5"
+  />
+  <circle cx="372" cy="157" r="8" fill="#e7f6ff"/>
 </svg>

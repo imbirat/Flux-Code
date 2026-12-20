@@ -12,6 +12,7 @@ pub mod gemini;
 pub mod keys;
 pub mod models;
 pub mod openai;
+pub mod search;
 pub mod sse;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -372,16 +373,39 @@ pub fn effective_effort(request: &ChatRequest) -> Option<String> {
     request
         .effort
         .as_deref()
-        .filter(|e| !matches!(*e, "none" | "off"))
+        .map(str::trim)
+        .filter(|e| !e.is_empty() && *e != "off")
         .map(ToString::to_string)
 }
 
 pub fn effort_rank(effort: &str) -> u32 {
     match effort {
+        "none" | "off" => 0,
         "minimal" => 1,
         "low" => 2,
         "medium" => 3,
         "high" => 4,
+        "xhigh" => 5,
+        "max" => 6,
         _ => 0,
     }
+}
+
+/// OpenAI models that only work through the Responses API. Custom providers
+/// and other OpenAI-compatible vendors stay on Chat Completions.
+pub fn model_requires_responses(model: &str) -> bool {
+    let id = model.trim().to_ascii_lowercase();
+    if id.contains("codex") || id.contains("computer-use") {
+        return true;
+    }
+    id.ends_with("-pro")
+        || id.starts_with("o1-pro")
+        || id.starts_with("o3-pro")
+        || id.starts_with("gpt-5-pro")
+        || id.starts_with("gpt-5.1-pro")
+        || id.starts_with("gpt-5.2-pro")
+}
+
+pub fn requires_responses_api(config: &ProviderConfig, model: &str) -> bool {
+    config.id == "openai" && !config.is_custom && model_requires_responses(model)
 }

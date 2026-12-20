@@ -16,7 +16,7 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -29,9 +29,25 @@ pub fn run() {
                 )
                 .init();
             let paths = paths::AppPaths::init(app.handle())?;
-            let conn = db::open(&paths.db_path)?;
-            let _ = db::mark_stale_sessions(&conn);
-            let state = Arc::new(AppState::new(paths, conn));
+            let (conn, init_error) = match db::open(&paths.db_path) {
+                Ok(conn) => {
+                    let _ = db::mark_stale_sessions(&conn);
+                    (conn, None)
+                }
+                Err(err) => {
+                    tracing::error!(
+                        "database startup failed: {} ({:?})",
+                        err.message,
+                        err.detail
+                    );
+                    // Keep the app window available so the UI can show the
+                    // actionable error. The on-disk database is left untouched.
+                    let placeholder = rusqlite::Connection::open_in_memory()
+                        .expect("in-memory sqlite database");
+                    (placeholder, Some(err))
+                }
+            };
+            let state = Arc::new(AppState::with_init_error(paths, conn, init_error));
             app.manage(state);
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_focus();
@@ -41,6 +57,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
             commands::get_app_info,
+            commands::has_active_work,
             commands::save_settings,
             commands::get_settings,
             commands::list_chats,
@@ -71,6 +88,9 @@ pub fn run() {
             commands::connect_provider,
             commands::refresh_provider_models,
             commands::disconnect_provider,
+            commands::get_search_providers,
+            commands::connect_search_provider,
+            commands::disconnect_search_provider,
             commands::add_custom_provider,
             commands::update_custom_provider,
             commands::remove_custom_provider,
@@ -94,6 +114,13 @@ pub fn run() {
             commands::path_exists,
             commands::save_text_file,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("error while running Flux Code");
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
+                agent::terminal::kill_all_running(state.inner().as_ref());
+            }
+        }
+    });
 }

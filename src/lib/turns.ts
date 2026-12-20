@@ -62,19 +62,6 @@ function appendText(blocks: Block[], text: string): Block[] {
   return [...blocks, { type: "text", text }];
 }
 
-function appendReasoning(blocks: Block[], text: string): Block[] {
-  const last = blocks[blocks.length - 1];
-  if (last?.type === "reasoning" && last.durationMs === undefined) {
-    const next = blocks.slice();
-    next[next.length - 1] = {
-      ...last,
-      text: last.text + text,
-    };
-    return next;
-  }
-  return [...blocks, { type: "reasoning", text }];
-}
-
 function applyEvent(session: ChatTurnSession, event: AgentEvent): ChatTurnSession {
   const draft = session.draft;
   switch (event.type) {
@@ -116,26 +103,9 @@ function applyEvent(session: ChatTurnSession, event: AgentEvent): ChatTurnSessio
         draft: { ...draft, blocks: appendText(draft.blocks, event.text) },
       };
     case "reasoningDelta":
-      if (!event.text) return session;
-      return {
-        ...session,
-        draft: {
-          ...draft,
-          blocks: appendReasoning(draft.blocks, event.text),
-        },
-      };
-    case "reasoningDone": {
-      const index = lastIndexWhere(
-        draft.blocks,
-        (block) => block.type === "reasoning" && block.durationMs === undefined,
-      );
-      if (index === -1) return session;
-      const blocks = draft.blocks.slice();
-      const block = blocks[index];
-      if (block.type !== "reasoning") return session;
-      blocks[index] = { ...block, durationMs: event.durationMs };
-      return { ...session, draft: { ...draft, blocks } };
-    }
+    case "reasoningDone":
+      // Hidden model reasoning is never shown or persisted in the feed.
+      return session;
     case "toolStart": {
       const existing = lastIndexWhere(
         draft.blocks,

@@ -32,7 +32,6 @@ import {
   ErrorCard,
   PermissionCard,
   PlanCard,
-  ReasoningBlock,
   StoppedNote,
   StatusLine,
   ToolCard,
@@ -75,14 +74,6 @@ function BlockView({
   switch (block.type) {
     case "text":
       return <Markdown>{block.text}</Markdown>;
-    case "reasoning":
-      return (
-        <ReasoningBlock
-          text={block.text}
-          durationMs={block.durationMs}
-          streaming={interactive && block.durationMs === undefined}
-        />
-      );
     case "plan":
       return interactive || planActive ? (
         <PlanCard
