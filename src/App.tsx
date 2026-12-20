@@ -30,7 +30,6 @@ import type {
   TodoItem,
 } from "./lib/types";
 import { X } from "lucide-react";
-import { basename } from "./lib/utils";
 import { BrandMark } from "./components/Brand";
 import { ChatView } from "./components/ChatView";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
@@ -1308,7 +1307,7 @@ function WorkspaceApp({
       }
       if (modifier && event.shiftKey && key === "m") {
         event.preventDefault();
-        composerRef.current?.openModels();
+        composerRef.current?.openEffort();
         return;
       }
       if (modifier && event.shiftKey && key === "b") {
@@ -1413,9 +1412,6 @@ function WorkspaceApp({
 
   const currentChat = activeId ? detail : draftChat;
   const currentFolder = currentChat?.folder ?? bootstrap.defaultFolder;
-  const currentFolderLabel = currentChat?.folder
-    ? basename(currentChat.folder)
-    : t("chat.defaultFolder");
   const activeSession = activeId ? sessions[activeId] : undefined;
   const panelVisible =
     settings.rightPanelOpen && !!activeId && !!currentChat;
@@ -1427,6 +1423,7 @@ function WorkspaceApp({
         <Sidebar
           chats={chats}
           currentChatId={activeId}
+          defaultFolder={bootstrap.defaultFolder}
           collapsed={settings.sidebarCollapsed}
           onToggle={toggleSidebar}
           onNewChat={() => newChat()}
@@ -1468,10 +1465,14 @@ function WorkspaceApp({
                 session={activeSession}
                 changes={currentChat.changes}
                 permissionMode={settings.permissionMode}
+                folder={currentFolder}
+                defaultFolder={bootstrap.defaultFolder}
+                recentFolders={settings.recentFolders}
+                onPickFolder={(path) => void chooseFolder(path)}
+                onBrowseFolder={() => void pickWorkingFolder()}
                 onPermissionReply={replyPermissionCurrent}
                 onAskReply={replyAskCurrent}
                 onRestoreTurn={restoreTurn}
-                onPickFolder={() => void pickWorkingFolder()}
                 onTogglePanel={() => void togglePanel()}
                 panelOpen={panelVisible}
                 onExport={() => void exportChat()}
@@ -1487,11 +1488,6 @@ function WorkspaceApp({
                 ref={composerRef}
                 chatId={currentChat.id}
                 resetToken={composerReset}
-                folder={currentFolder}
-                folderLabel={currentFolderLabel}
-                recentFolders={settings.recentFolders}
-                defaultFolder={bootstrap.defaultFolder}
-                defaultFolderLabel={t("chat.defaultFolder")}
                 models={composerModels}
                 choice={choice}
                 usage={activeSession?.draft.usage ?? currentChat.lastUsage}
@@ -1506,7 +1502,6 @@ function WorkspaceApp({
                 onSetPermission={(mode) =>
                   applySettings({ permissionMode: mode })
                 }
-                onPickFolder={(path) => void chooseFolder(path)}
                 onOpenSettings={() => openSettingsSection("providers")}
                 onCommand={handleCommand}
               />

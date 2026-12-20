@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
+  Check,
+  ChevronDown,
   Copy,
   Download,
   FileText,
@@ -24,7 +26,7 @@ import type {
   StoredMessage,
   TodoItem,
 } from "../lib/types";
-import { formatTime } from "../lib/utils";
+import { basename, cn, formatTime } from "../lib/utils";
 import {
   AskCard,
   AttachmentBlock,
@@ -37,7 +39,15 @@ import {
   ToolCard,
 } from "./Blocks";
 import { Markdown } from "./Markdown";
-import { Button, ConfirmDialog, IconButton, Modal, Textarea } from "./ui";
+import {
+  Button,
+  ConfirmDialog,
+  IconButton,
+  Modal,
+  Popover,
+  SectionLabel,
+  Textarea,
+} from "./ui";
 
 const SUGGESTIONS = [
   { title: "chat.suggestionWrite", sub: "chat.suggestionWriteSub" },
@@ -123,15 +133,23 @@ function messageSummaryText(message: StoredMessage): string {
   return messageText(blocks);
 }
 
+function normalizeFolder(path: string) {
+  return path.replace(/[\\/]+$/, "").toLowerCase();
+}
+
 export function ChatView({
   chat,
   session,
   changes,
   permissionMode,
+  folder,
+  defaultFolder,
+  recentFolders,
+  onPickFolder,
+  onBrowseFolder,
   onPermissionReply,
   onAskReply,
   onRestoreTurn,
-  onPickFolder,
   onTogglePanel,
   panelOpen,
   onExport,
@@ -147,13 +165,17 @@ export function ChatView({
   session: ChatTurnSession | undefined;
   changes: ChangeEntry[];
   permissionMode: PermissionMode;
+  folder: string;
+  defaultFolder: string;
+  recentFolders: string[];
+  onPickFolder: (path: string | null) => void;
+  onBrowseFolder: () => void;
   onPermissionReply: (
     decision: PermissionDecision,
     reason?: string,
   ) => Promise<void>;
   onAskReply: (answers: AskAnswer[]) => Promise<void>;
   onRestoreTurn: (turnId: string) => Promise<void>;
-  onPickFolder: () => void;
   onTogglePanel: () => void;
   panelOpen: boolean;
   onExport: () => void;
@@ -170,6 +192,7 @@ export function ChatView({
   const scrollRef = useRef<HTMLDivElement>(null);
   const [atBottom, setAtBottom] = useState(true);
   const [restoringTurn, setRestoringTurn] = useState<string | null>(null);
+  const [folderOpen, setFolderOpen] = useState(false);
   const [fluxOpen, setFluxOpen] = useState(false);
   const [fluxValue, setFluxValue] = useState("");
   const [fluxBusy, setFluxBusy] = useState(false);
@@ -271,33 +294,120 @@ export function ChatView({
     }
   };
 
-  const folderLabel = chat.folder ?? t("chat.defaultFolder");
+  const folderLabel = chat.folder
+    ? basename(chat.folder)
+    : t("chat.defaultFolder");
+  const folderKey = normalizeFolder(folder);
+  const isDefaultFolder =
+    folderKey === normalizeFolder(defaultFolder) ||
+    folderKey === normalizeFolder(t("chat.defaultFolder"));
 
   return (
     <>
       <header className="chat-header">
-        <span className="chat-title" title={chat.title}>
-          {chat.title}
-        </span>
-        <button
-          type="button"
-          className="header-folder"
-          onClick={onPickFolder}
-          title={t("chat.folderPickerTitle")}
+        <Popover
+          open={folderOpen}
+          onClose={() => setFolderOpen(false)}
+          side="bottom"
+          align="start"
+          width={320}
+          className="folder-popover"
+          trigger={
+            <button
+              type="button"
+              className={cn("chat-title-btn", folderOpen && "is-active")}
+              onClick={() => setFolderOpen((open) => !open)}
+              title={t("chat.folderMenu")}
+              aria-expanded={folderOpen}
+            >
+              <span className="chat-title">{chat.title}</span>
+              <ChevronDown size={13} className="chat-title-chevron" />
+            </button>
+          }
         >
-          <FolderOpen size={12} />
-          <span>{folderLabel}</span>
-        </button>
-        {chat.fluxMdLoaded ? (
-          <span
-            className="header-badge"
-            title={t("chat.loadedFluxMdHint")}
-          >
-            <FileText size={11} /> FLUX.md
-          </span>
-        ) : null}
+          <div className="folder-menu">
+            <button
+              type="button"
+              className="folder-item"
+              onClick={() => {
+                setFolderOpen(false);
+                onBrowseFolder();
+              }}
+            >
+              <span className="folder-item-row">
+                <FolderOpen size={14} />
+                <strong>{t("chat.openFolder")}</strong>
+              </span>
+              <span className="folder-item-path is-indented">
+                {t("chat.folderPickerTitle")}
+              </span>
+            </button>
+            <div className="menu-separator" />
+            <button
+              type="button"
+              className={cn("folder-item", isDefaultFolder && "is-selected")}
+              onClick={() => {
+                setFolderOpen(false);
+                onPickFolder(null);
+              }}
+            >
+              <span className="folder-item-row">
+                <strong>{t("chat.defaultProject")}</strong>
+                {isDefaultFolder ? (
+                  <Check size={13} className="folder-item-check" />
+                ) : null}
+              </span>
+              <span className="folder-item-path is-indented">
+                {t("chat.defaultFolder")}
+              </span>
+            </button>
+            {recentFolders.length > 0 ? (
+              <>
+                <div className="menu-separator" />
+                <SectionLabel>{t("chat.recentFolders")}</SectionLabel>
+                {recentFolders.slice(0, 5).map((recent) => {
+                  const active =
+                    !isDefaultFolder &&
+                    normalizeFolder(recent) === folderKey;
+                  return (
+                    <button
+                      key={recent}
+                      type="button"
+                      className={cn(
+                        "folder-item",
+                        active && "is-selected",
+                      )}
+                      onClick={() => {
+                        setFolderOpen(false);
+                        onPickFolder(recent);
+                      }}
+                    >
+                      <span className="folder-item-row">
+                        <strong title={recent}>{basename(recent)}</strong>
+                        {active ? (
+                          <Check size={13} className="folder-item-check" />
+                        ) : null}
+                      </span>
+                      <span className="folder-item-path" title={recent}>
+                        {recent}
+                      </span>
+                    </button>
+                  );
+                })}
+              </>
+            ) : null}
+          </div>
+        </Popover>
         <span className="header-spacer" />
         <div className="header-actions">
+          {chat.fluxMdLoaded ? (
+            <span
+              className="header-badge"
+              title={t("chat.loadedFluxMdHint")}
+            >
+              <FileText size={11} /> FLUX.md
+            </span>
+          ) : null}
           {permissionMode === "full" ? (
             <span className="header-badge full">
               <ShieldAlert size={11} /> {t("chat.fullBadge")}
@@ -564,7 +674,7 @@ function AssistantMessage({
   const text = messageSummaryText(message);
   return (
     <>
-      <div className="msg-meta-row is-visible">
+      <div className="msg-meta-row">
         <span>{formatTime(message.createdAt)}</span>
         {text.trim() ? (
           <button type="button" onClick={onCopy} aria-label={t("chat.copyMessage")}>

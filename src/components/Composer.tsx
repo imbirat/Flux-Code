@@ -18,10 +18,8 @@ import {
   Download,
   Eraser,
   FileText,
-  FolderOpen,
   Image as ImageIcon,
   ListTodo,
-  Monitor,
   Paperclip,
   Plus,
   Search,
@@ -31,7 +29,7 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { api, pickFiles, pickFolder } from "../lib/api";
+import { api, pickFiles } from "../lib/api";
 import { useI18n } from "../lib/i18n";
 import { useToast } from "../lib/toast";
 import type {
@@ -43,19 +41,14 @@ import type {
   PermissionMode,
   Usage,
 } from "../lib/types";
-import {
-  basename,
-  cn,
-  formatTokens,
-  fuzzyMatch,
-  relativePath,
-} from "../lib/utils";
-import { ConfirmDialog, MenuItem, Popover, SectionLabel } from "./ui";
+import { basename, cn, formatTokens, fuzzyMatch, isMac } from "../lib/utils";
+import { ConfirmDialog, MenuItem, Popover } from "./ui";
 
 export type ComposerHandle = {
   focus: () => void;
   insert: (text: string) => void;
   openModels: () => void;
+  openEffort: () => void;
 };
 
 type CommandName =
@@ -253,11 +246,6 @@ export const Composer = forwardRef<
   {
     chatId: string;
     resetToken: number;
-    folder: string;
-    folderLabel: string;
-    recentFolders: string[];
-    defaultFolder: string;
-    defaultFolderLabel: string;
     models: ModelInfo[];
     choice: ModelChoice | null;
     usage: Usage | null;
@@ -274,7 +262,6 @@ export const Composer = forwardRef<
     onSetEffort: (effort: string) => void;
     onTogglePlan: () => void;
     onSetPermission: (mode: PermissionMode) => void;
-    onPickFolder: (path: string | null) => void;
     onOpenSettings: () => void;
     onCommand: (name: CommandName) => void;
   }
@@ -282,11 +269,6 @@ export const Composer = forwardRef<
   {
     chatId,
     resetToken,
-    folder,
-    folderLabel,
-    recentFolders,
-    defaultFolder,
-    defaultFolderLabel,
     models,
     choice,
     usage,
@@ -299,7 +281,6 @@ export const Composer = forwardRef<
     onSetEffort,
     onTogglePlan,
     onSetPermission,
-    onPickFolder,
     onOpenSettings,
     onCommand,
   },
@@ -316,7 +297,6 @@ export const Composer = forwardRef<
   const [modelSearch, setModelSearch] = useState("");
   const [effortOpen, setEffortOpen] = useState(false);
   const [permissionOpen, setPermissionOpen] = useState(false);
-  const [folderOpen, setFolderOpen] = useState(false);
   const [confirmFullAccess, setConfirmFullAccess] = useState(false);
   const [fileResults, setFileResults] = useState<FileItem[]>([]);
   const [fileLoading, setFileLoading] = useState(false);
@@ -399,7 +379,6 @@ export const Composer = forwardRef<
     setModelOpen(false);
     setEffortOpen(false);
     setPermissionOpen(false);
-    setFolderOpen(false);
   }, [resetToken]);
 
   useEffect(() => {
@@ -426,6 +405,16 @@ export const Composer = forwardRef<
       setEffortOpen(false);
       setModelOpen(true);
       setModelSearch("");
+    },
+    openEffort: () => {
+      if (selected?.supportsEffort && selected.effortLevels.length > 0) {
+        setModelOpen(false);
+        setEffortOpen(true);
+      } else {
+        setEffortOpen(false);
+        setModelOpen(true);
+        setModelSearch("");
+      }
     },
   }));
 
@@ -653,14 +642,11 @@ export const Composer = forwardRef<
     return label === key ? level : label;
   };
 
-  const isDefaultFolder = folder === defaultFolder;
-
-  const pickAndSet = async () => {
-    const picked = await pickFolder(t("chat.folderPickerTitle"));
-    if (picked) onPickFolder(picked);
-  };
-
   const showNotice = planMode || permissionMode === "full";
+  const supportsEffort = !!(
+    selected?.supportsEffort && selected.effortLevels.length > 0
+  );
+  const shortcutLabel = isMac() ? "⌘⇧M" : "Ctrl+Shift+M";
 
   return (
     <div className="composer-area">
@@ -719,9 +705,7 @@ export const Composer = forwardRef<
                 >
                   <FileText size={13} />
                   <span className="file-name">{file.name}</span>
-                  <span className="file-path">
-                    {relativePath(folder, file.path)}
-                  </span>
+                  <span className="file-path">{file.path}</span>
                 </button>
               ))
             )}
@@ -769,91 +753,6 @@ export const Composer = forwardRef<
           }}
           onDrop={(event) => void handleDrop(event)}
         >
-          <div className="composer-context">
-            <span className="composer-env" title={t("chat.thisComputerHint")}>
-              <Monitor size={15} />
-              <span>{t("chat.thisComputer")}</span>
-            </span>
-            <Popover
-              open={folderOpen}
-              onClose={() => setFolderOpen(false)}
-              side="top"
-              align="start"
-              width={300}
-              trigger={
-                <button
-                  type="button"
-                  className={cn("composer-project-btn", folderOpen && "is-active")}
-                  onClick={() => setFolderOpen((open) => !open)}
-                  title={t("chat.folderMenu")}
-                >
-                  <FolderOpen size={15} />
-                  <span>{t("chat.chooseProject")}</span>
-                </button>
-              }
-            >
-              <div className="folder-menu" style={{ minWidth: 260 }}>
-                <button
-                  type="button"
-                  className={cn(
-                    "folder-item",
-                    !recentFolders.includes(folder) &&
-                      folder !== defaultFolder &&
-                      "is-selected",
-                  )}
-                  onClick={() => {
-                    setFolderOpen(false);
-                    void pickAndSet();
-                  }}
-                >
-                  <strong>{t("chat.openFolder")}</strong>
-                  <span className="folder-item-path">
-                    {t("chat.folderPickerTitle")}
-                  </span>
-                </button>
-                <div className="menu-separator" />
-                <button
-                  type="button"
-                  className={cn("folder-item", isDefaultFolder && "is-selected")}
-                  onClick={() => {
-                    setFolderOpen(false);
-                    onPickFolder(null);
-                  }}
-                >
-                  <strong>{t("chat.defaultProject")}</strong>
-                  <span className="folder-item-path">{defaultFolderLabel}</span>
-                </button>
-                {recentFolders.length > 0 ? (
-                  <>
-                    <div className="menu-separator" />
-                    <SectionLabel>{t("chat.recentFolders")}</SectionLabel>
-                    {recentFolders.slice(0, 5).map((recent) => (
-                      <button
-                        key={recent}
-                        type="button"
-                        className={cn(
-                          "folder-item",
-                          recent === folder && "is-selected",
-                        )}
-                        onClick={() => {
-                          setFolderOpen(false);
-                          onPickFolder(recent);
-                        }}
-                      >
-                        <span className="folder-item-path" title={recent}>
-                          {recent}
-                        </span>
-                      </button>
-                    ))}
-                  </>
-                ) : null}
-              </div>
-            </Popover>
-            <span className="composer-folder" title={folder}>
-              {folderLabel}
-            </span>
-          </div>
-
           <div className={cn("composer", dragging && "is-dragging")}>
           {attachments.length || images.length ? (
             <div className="composer-attachments">
@@ -1090,7 +989,7 @@ export const Composer = forwardRef<
                       <button
                         type="button"
                         className="model-pill-effort"
-                        title={t("chat.effort")}
+                        title={`${t("chat.effortHint")} · ${shortcutLabel}`}
                         onClick={() => {
                           setModelOpen(false);
                           setEffortOpen((open) => !open);
@@ -1105,6 +1004,12 @@ export const Composer = forwardRef<
                         aria-disabled="true"
                       >
                         {t("chat.fixedLow")}
+                      </span>
+                    ) : null}
+                    {supportsEffort && !modelOpen && !effortOpen ? (
+                      <span className="model-effort-tip" role="tooltip">
+                        <span>{t("chat.effortHint")}</span>
+                        <kbd>{shortcutLabel}</kbd>
                       </span>
                     ) : null}
                   </div>
@@ -1223,7 +1128,7 @@ export const Composer = forwardRef<
                   aria-label={t("chat.stopHint")}
                   title={t("chat.stopHint")}
                 >
-                  <Square size={12} fill="currentColor" />
+                  <Square size={11} fill="currentColor" strokeWidth={0} />
                 </button>
               ) : (
                 <button
@@ -1238,7 +1143,7 @@ export const Composer = forwardRef<
                   aria-label={t("chat.sendHint")}
                   title={t("chat.sendHint")}
                 >
-                  <ArrowUp size={16} strokeWidth={2.3} />
+                  <ArrowUp size={16} strokeWidth={2.4} />
                 </button>
               )}
             </div>

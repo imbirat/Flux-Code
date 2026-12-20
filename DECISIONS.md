@@ -70,23 +70,53 @@ UI, and what could not be verified in this environment.
 - **Blue is the default accent.** Accent choices are Default, Blue, Purple,
   Red and White; the accent drives primary buttons, focus rings, links,
   selection and shimmer. Appearance changes apply instantly and persist.
-- The interface follows the supplied reference screenshots for the composer
-  and settings without copying account, billing, cloud or microphone controls
-  that are outside Flux's scope:
-  - Composer: a two-part stack anchored bottom over the `#171819` feed. A
-    `#272829` context strip (inset 12px, 18px top radius) sits behind the
-    `#353637` main box (734px max width, 20px radius, `#393a3b` border) and
-    carries "This computer" plus "Choose project". The bottom row uses a plain
-    `+` attach icon, plain-text permission and Plan controls, a combined
-    model/effort trigger, Flux's context meter, and a 28px circular send button
-    (`#0285ff` enabled, `#304f7e` disabled when Blue is active, stop state while
-    generating). Placeholder is "Do anything".
-  - Model picker popover: 254px wide, `#2c2d2e` background, 16px radius,
-    "Select model" header, search field, provider-grouped rows with a white
-    check on the active model, and the "Connect a provider" footer.
+- The interface follows the supplied reference screenshots for the composer,
+  sidebar, conversation feed and settings without copying account, billing,
+  cloud, Library/Code Review/Plugins or microphone controls that are outside
+  Flux's scope:
+  - Composer: a single rounded box (734px max width, 22px radius, `#353637`
+    background, `#393a3b` border, soft shadow; white in light theme) anchored
+    at the bottom over the `#171819` feed. Placeholder is "Work with Flux".
+    The bottom row has a plain `+` attach icon, muted permission and Plan
+    controls, then Flux's context meter, the combined model/effort pill and a
+    28px circular send button (`#f4f4f2` with a dark arrow in dark theme,
+    `#171716` with a white arrow in light, muted `#535558`/`#d5d5d0` while
+    disabled, same circle with a small square Stop while generating). Clicking
+    the model name opens the model picker; clicking the effort label opens the
+    effort popover and hovering it shows a "Select effort · Ctrl+Shift+M" hint
+    while no popover is open.
+  - Model picker popover: 254px wide, `#2c2d2e` background (white in light),
+    16px radius, "Select model" header, search field, provider-grouped rows
+    with a check on the active model, and the "Connect a provider" footer.
   - Effort popover: 254px wide, blue current-level title, muted model subtitle
     that switches back to the model picker, and a 24px rounded slider with a
     `#0285ff` fill, stop dots and a 28px white thumb (drag + keyboard/Home/End).
+  - Folder menu: the chat title with a chevron in the borderless 48px header
+    opens a rounded `#2c2d2e` (white in light) popover with Open folder, the
+    default `Documents\fluxprojects` project and recent folders; the active
+    folder is checked. Working-folder switching lives here instead of a
+    composer context strip.
+  - Feed: 734px content column (782px with padding) on `#171819`; user turns
+    are right-aligned deep-blue bubbles (`#173e76`, `#dce9fc` in light, 22px
+    radius, 13×18px padding) with right-aligned pill attachment chips
+    (`#2c2d2e` dark / `#f1f1ee` light) above them. Assistant Markdown uses
+    `#e3e4e6` dark / `#262624` light text, borderless inline code chips
+    (`#303031` dark / `#efefec` light) and hover-only message metadata.
+  - Tool rows are compact, transparent single-line rows (outline icon, label,
+    detail, status/counts, chevron) with no extra "Done" chrome; expanded
+    non-file cards use a `#1b1c1e` surface with a `#2a2b2c` border. File
+    writes/edits collapse to a plain "Created file"/"Edited file" row above a
+    bordered `#222324` card (basename, green `+N`, red `-M`, Copy) and a
+    diff capped at 380px height / 80k chars / 2500 lines. Created-file diffs
+    use a full `#1f3124` green surface with `#132017` gutter and `#40c977`
+    left bar; edits mix `#1f3124` additions and `#3a2024` deletions with
+    line numbers and highlight.js colors (`#f67576` keywords, `#6dcbf4`
+    titles, `#85df7b` strings, `#f66041` numbers, `#a36076` meta, muted
+    italic comments), with light-theme GitHub-style equivalents.
+  - Sidebar: 264px (60px rail), `#1b1c1f` surface, `#2b2e35` active pill.
+    **Projects** groups distinct non-default chat folders with their chats
+    nested underneath; **Recents** lists default-folder chats. Hover
+    rename/export/delete, search, Settings footer and collapse stay.
   - Settings: full-screen view with a 260px `#181c23` rail ("Back to app" at
     top, pill search, sentence-case group headings, 30px nav rows selected in
     `#2a2e35`) beside a `#171819` main surface with a centered 764px column,
@@ -100,25 +130,29 @@ UI, and what could not be verified in this environment.
   source. Windows `.ico`, PNG sizes, installer icon, header bitmap (150×57) and
   sidebar bitmap (164×314) are generated from that mark.
 - The sidebar collapses to an icon rail and remembers its state. It contains
-  the logo, New chat, Recent chats (newest first, hover rename/delete) and
-  Settings pinned at the bottom. Settings opens full-screen with a persistent
-  left rail, local search over visible names/descriptions with a no-results
-  state, selected-row highlight, and sections General, Appearance, Language,
-  Chats, Providers, Privacy & data and About. No account/billing/cloud menus.
+  the logo, New chat, **Projects** (distinct non-default working folders with
+  their chats nested underneath), **Recents** (default-folder chats, newest
+  first), and Settings pinned at the bottom. Chat hover actions rename, export
+  and delete; sidebar search filters chats locally. No Library, Code Review,
+  Plugins, account or billing rows are shown. Settings opens full-screen with
+  a persistent left rail, local search over visible names/descriptions with a
+  no-results state, selected-row highlight, and sections General, Appearance,
+  Language, Chats, Providers, Privacy & data and About.
 - The right panel has Todo, Browser, Changes and Terminal tabs and remembers
   the active tab. Todo opens automatically the first time the agent creates a
   todo list for a chat.
 
 ## Conversation feed, markdown and composer
 
-- Assistant paragraphs and compact Level 1 activity groups stay in
-  chronological order. Level 1 expands to Level 2 child actions without
-  automatically opening them; each Level 2 action owns its `aria-expanded`
-  state. Collapsing and reopening a group preserves child and Shell expansion
-  state. Level 3 shell details show input/command, streamed stdout/stderr, exit
-  code, status and Copy; write/edit/delete views show diffs/content with +/-
-  counts and Copy. Errors, approvals and denials are visible from collapsed
-  groups.
+- Assistant paragraphs and tool rows stay in chronological order. Tool rows
+  are compact transparent single-line rows; running, error and cancelled
+  states stay visible while successful rows omit extra "Done" chrome.
+  Expanding a non-file row shows arguments, output and duration inside a
+  bordered card. `write_file` and `edit_file` results with a diff or change
+  counts render as "Created file"/"Edited file" rows and a bordered card with
+  basename, +/- counts, Copy and a syntax-highlighted unified diff (hunks,
+  line numbers, 80k-char/2500-line cap); cards auto-open when their diff
+  arrives unless the user toggled them. Errors remain visible when collapsed.
 - Provider reasoning content is never shown, forwarded or persisted as a
   trace. Providers emit only reasoning timing, and the agent turns that into a
   status event (`reasoningMs` metadata) so the UI can show shimmer/status
@@ -127,16 +161,20 @@ UI, and what could not be verified in this environment.
   scripts), with code block language labels and Copy. Streaming updates without
   reloading the full chat; "Jump to latest" appears when scrolled up. Stream
   statuses use restrained shimmer only, disabled under reduced motion.
-- Composer context row separates "This computer" (environment) from "Choose
-  project" (native folder picker, recent folders, selected folder and default
-  `Documents\fluxprojects`). Placeholder is "Do anything". File/image
-  attachments are offered only when the selected model supports them. Enter
-  sends, Shift+Enter inserts a newline, and Stop is available while generating.
+- User turns are right-aligned blue bubbles with pill attachment chips above
+  them; metadata (time, Copy, Restore files) stays hidden until hover. The chat
+  title menu switches the working folder (native folder picker, recent folders,
+  default `Documents\fluxprojects`). Placeholder is "Work with Flux".
+  File/image attachments are offered only when the selected model supports
+  them. Enter sends, Shift+Enter inserts a newline, and Stop is available while
+  generating.
 - Model picker is searchable and grouped by provider; when no models exist it
-  offers "Connect a provider" and opens Settings on Providers. Effort control
-  sits next to the model and only offers supported levels; unsupported models
-  show fixed Low and send no effort parameter. Supported models default to
-  Medium and remember their per-model choice.
+  offers "Connect a provider" and opens Settings on Providers. The model name
+  opens the picker and the effort label opens the effort popover; `Ctrl+Shift+M`
+  opens the effort popover and falls back to the model picker for models
+  without effort levels. The effort control only offers supported levels;
+  unsupported models show fixed Low and send no effort parameter. Supported
+  models default to Medium and remember their per-model choice.
 
 ## Providers, models and effort
 
@@ -255,7 +293,7 @@ UI, and what could not be verified in this environment.
 
 - Version is `MAJOR.MINOR.BUILD`: `VERSION` stores `MAJOR.MINOR` (currently
   `0.1`), and BUILD is `git rev-list --count HEAD` (the committed prebuilt
-  binaries use build 7, giving `0.1.7`; later builds derive BUILD from the
+  binaries use build 8, giving `0.1.8`; later builds derive BUILD from the
   commit count). `build.ps1` stamps the resolved version into
   `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and the
   Rust build env, plus `FLUX_COMMIT` and `FLUX_BUILD_DATE`.
@@ -371,27 +409,39 @@ account, billing or cloud features were copied.
 - `tsc --noEmit` and `npm.cmd run build` pass; the production frontend builds
   into `dist/` (frontend assets only: `index.html`, `browser-empty.html` and
   `assets/`).
-- The redesigned composer, model picker, effort slider and settings screens
-  were rendered in headless Edge against a temporary mock of the Tauri IPC
-  bridge (kept outside the repository, no production code changed for it) in
-  dark/light themes and en-US/pt-BR, and inspected against the reference
-  screenshots. Computed geometry confirmed the 734px composer box and 20px
-  radius, 12px-inset context strip, 254px popovers, 28px send button,
-  24px slider track with 28px thumb, 260px settings rail, `#171819` settings
-  surface, `#2a2e35` selected nav row, `#304f7e` disabled send color and
-  hairline-separated settings rows. Real Tauri event/IPC behavior and native
-  WebView2 font rasterization still need a desktop smoke test on a machine
-  with a display.
+- The restyled composer, sidebar, chat feed, file-change cards, folder menu,
+  model picker, effort slider and settings screens were rendered in headless
+  Edge against a temporary mock of the Tauri IPC bridge (kept outside the
+  repository, no production code changed for it) with several project folders
+  and file diffs, in dark/light themes and en-US/pt-BR, and inspected against
+  the reference screenshots. Computed geometry and colors confirmed the 734px
+  composer box with 22px radius, 28px send button (`#f4f4f2` dark / `#171716`
+  light, muted `#535558` / `#d5d5d0` disabled), muted permission/Plan text
+  with white model name, 254px popovers, 48px borderless header, 264px sidebar
+  with `#1b1c1f` surface / `#2b2e35` active pill, `#173e76` user bubble
+  (`#dce9fc` light) with 22px radius, `#1f3124` created-file diff surface with
+  `#132017` gutter and `#40c977` bar, 380px diff scroll cap, 24px slider track
+  with 28px thumb, 260px settings rail, `#171819` settings surface, `#2a2e35`
+  selected nav row and hairline-separated settings rows. Interaction checks
+  covered clicking the model name (opens the model picker), the effort label
+  (opens the effort popover plus hover hint), `Ctrl+Shift+M` (effort popover,
+  and model-picker fallback for a fixed-effort model), and the chat title
+  folder menu. Real Tauri event/IPC behavior and native WebView2 font
+  rasterization still need a desktop smoke test on a machine with a display.
 - `build.ps1 -SkipInstall -Unsigned` (run via `powershell -ExecutionPolicy
-  Bypass`) produced `release/fluxcode.exe` (11,780,096 bytes) and
-  `release/fluxinstaller.exe` (5,906,833 bytes) for `0.1.7`, plus
+  Bypass`) produced `release/fluxcode.exe` (11,788,288 bytes) and
+  `release/fluxinstaller.exe` (5,917,545 bytes) for `0.1.8`, plus
   `release/SHA256SUMS.txt`. Both are Windows executables (MZ header) with
   ProductName `Flux Code`, FileDescription `Flux Code` and FileVersion
-  `0.1.7`; unsigned mode intentionally produced no `.sig`/`latest.json`.
-  Signed release builds and CI publication were not run because the
-  repository has no real signing secrets available in this environment.
-- Installer behavior was verified in isolated local tests without running the
-  old installer/uninstaller or deleting real user data:
+  `0.1.8`; unsigned mode intentionally produced no `.sig`/`latest.json`.
+  The `0.1.7` build earlier in this session produced 11,780,096 / 5,906,833
+  bytes with the same metadata. Signed release builds and CI publication were
+  not run because the repository has no real signing secrets available in this
+  environment.
+- Installer behavior was verified in isolated local tests (on the `0.1.7`
+  build with identical installer sources; the `0.1.8` installer was rebuilt
+  from the same NSIS definition and passed build-time metadata verification)
+  without running the old installer/uninstaller or deleting real user data:
   - Fresh silent install with `/D=<temp dir>`: exit 0, installed `fluxcode.exe`
     and `uninstall.exe`, no legacy `Flux.exe`, registered uninstaller metadata
     (DisplayName/Publisher Flux Code, version 0.1.7, MainBinaryName

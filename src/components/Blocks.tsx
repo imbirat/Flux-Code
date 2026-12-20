@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -15,6 +15,7 @@ import {
   ListTodo,
   MessageCircleQuestion,
   MoveRight,
+  PencilLine,
   Search,
   ShieldAlert,
   Terminal,
@@ -35,9 +36,12 @@ import type {
   PermissionRequest,
   TodoItem,
 } from "../lib/types";
-import { cn, formatDuration, prettyJson, truncate } from "../lib/utils";
+import { basename, cn, formatDuration, prettyJson, truncate } from "../lib/utils";
 import { Button, IconButton } from "./ui";
 import { Markdown } from "./Markdown";
+import { DiffView } from "./DiffView";
+
+export { DiffView };
 
 const toolMeta: Record<
   string,
@@ -64,8 +68,12 @@ function argString(args: unknown, key: string) {
   return typeof value === "string" ? value : "";
 }
 
+function toolPath(args: unknown) {
+  return argString(args, "path") || argString(args, "file_path");
+}
+
 function toolDetail(name: string, args: unknown) {
-  const path = argString(args, "path") || argString(args, "source");
+  const path = toolPath(args) || argString(args, "source");
   const command = argString(args, "command");
   const query = argString(args, "query") || argString(args, "pattern");
   const url = argString(args, "url");
@@ -83,30 +91,6 @@ function ToolIcon({ name }: { name: string }) {
   return <Icon size={14} />;
 }
 
-export function DiffView({ diff }: { diff: string }) {
-  const lines = useMemo(() => diff.split("\n"), [diff]);
-  return (
-    <div className="diff">
-      {lines.map((line, index) => {
-        const className = line.startsWith("+++") || line.startsWith("---")
-          ? "ctx"
-          : line.startsWith("@@")
-            ? "hunk"
-            : line.startsWith("+")
-              ? "add"
-              : line.startsWith("-")
-                ? "del"
-                : "ctx";
-        return (
-          <div key={index} className={cn("diff-line", className)}>
-            {line || " "}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
 export function ToolCard({
   block,
   running,
@@ -115,20 +99,46 @@ export function ToolCard({
   running?: boolean;
 }) {
   const { t } = useI18n();
-  const [open, setOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
   const meta = toolMeta[block.name];
   const detail = toolDetail(block.name, block.args);
-  const label = t(`tools.${block.name}`, {}) === `tools.${block.name}` ? meta?.label ?? block.name : t(`tools.${block.name}`);
+  const label =
+    t(`tools.${block.name}`, {}) === `tools.${block.name}`
+      ? meta?.label ?? block.name
+      : t(`tools.${block.name}`);
   const status = block.status;
-  const ok = status === "ok";
-  const error = status === "error" || status === "cancelled";
+  const isRunning = !!(running || status === "running");
   const result = block.result ?? "";
-  const showResult = result.length > 0 || block.error;
+  const showResult = result.length > 0 || !!block.error;
+  const path = toolPath(block.args);
+  const isFileChange =
+    (block.name === "write_file" || block.name === "edit_file") &&
+    (!!block.diff || (block.additions ?? 0) > 0 || (block.deletions ?? 0) > 0);
+  const shouldAutoOpen =
+    isFileChange &&
+    !isRunning &&
+    !!(block.diff || block.additions || block.deletions);
+  const [open, setOpen] = useState(shouldAutoOpen);
+  const [copied, setCopied] = useState(false);
+  const touchedRef = useRef(false);
+  const autoOpenedRef = useRef(shouldAutoOpen);
+  const copyText = block.diff || block.error || result;
+
+  useEffect(() => {
+    if (!isFileChange || touchedRef.current || autoOpenedRef.current) return;
+    if (!isRunning && (block.diff || block.additions || block.deletions)) {
+      autoOpenedRef.current = true;
+      setOpen(true);
+    }
+  }, [block.additions, block.deletions, block.diff, isFileChange, isRunning]);
+
+  const toggle = () => {
+    touchedRef.current = true;
+    setOpen((value) => !value);
+  };
 
   const copy = async () => {
     try {
-      await navigator.clipboard.writeText(result || block.error || "");
+      await navigator.clipboard.writeText(copyText);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1400);
     } catch {
@@ -136,49 +146,115 @@ export function ToolCard({
     }
   };
 
+  const statusNode = isRunning ? (
+    <span className="tool-status">
+      <span className="shimmer-text">{t("chat.toolRunning")}</span>
+    </span>
+  ) : status === "cancelled" ? (
+    <span className="tool-status error">
+      <CircleStop size={12} /> {t("chat.toolCancelled")}
+    </span>
+  ) : status === "error" ? (
+    <span className="tool-status error">
+      <CircleAlert size={12} /> {t("chat.toolError")}
+    </span>
+  ) : null;
+
+  const chevron = (
+    <span className="tool-chevron">
+      {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+    </span>
+  );
+
+  if (isFileChange) {
+    const fileLabel =
+      block.name === "edit_file"
+        ? t("tools.editedFile")
+        : t("tools.createdFile");
+    const fileName = path ? basename(path) : fileLabel;
+    return (
+      <div className={cn("tool-card is-file", open && "is-open")}>
+        <button
+          type="button"
+          className="tool-head"
+          onClick={toggle}
+          aria-expanded={open}
+        >
+          <span className="tool-icon">
+            {isRunning ? (
+              <Loader2 size={13} className="spin" />
+            ) : (
+              <PencilLine size={13} />
+            )}
+          </span>
+          <span className="tool-label">{fileLabel}</span>
+          {statusNode}
+          {chevron}
+        </button>
+        {open ? (
+          <div className="file-change">
+            <div className="file-change-head">
+              <span className="file-change-name" title={path || fileName}>
+                {fileName}
+              </span>
+              <span className="file-change-add">
+                +{block.additions ?? 0}
+              </span>
+              <span className="file-change-del">
+                -{block.deletions ?? 0}
+              </span>
+              {copyText ? (
+                <button
+                  type="button"
+                  className="file-change-copy"
+                  onClick={() => void copy()}
+                  aria-label={t("common.copy")}
+                  title={t("common.copy")}
+                >
+                  {copied ? <Check size={13} /> : <Copy size={13} />}
+                </button>
+              ) : null}
+            </div>
+            {block.diff ? (
+              <DiffView diff={block.diff} path={path} />
+            ) : block.error ? (
+              <pre className="file-change-error">{block.error}</pre>
+            ) : result ? (
+              <pre className="file-change-output">
+                {truncate(result, 4000)}
+              </pre>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
   return (
-    <div className="tool-card">
+    <div className={cn("tool-card", open && "is-open")}>
       <button
         type="button"
         className="tool-head"
-        onClick={() => setOpen((value) => !value)}
+        onClick={toggle}
         aria-expanded={open}
       >
         <span className="tool-icon">
-          {running ? <Loader2 size={14} className="spin" /> : <ToolIcon name={block.name} />}
+          {isRunning ? (
+            <Loader2 size={13} className="spin" />
+          ) : (
+            <ToolIcon name={block.name} />
+          )}
         </span>
         <span className="tool-label">{label}</span>
-        {detail ? <span className="tool-detail">{detail}</span> : <span className="tool-detail" />}
+        {detail ? <span className="tool-detail">{detail}</span> : null}
         {block.additions || block.deletions ? (
           <span className="tool-counts">
             {block.additions ? <span className="add">+{block.additions}</span> : null}
             {block.deletions ? <span className="del">-{block.deletions}</span> : null}
           </span>
         ) : null}
-        <span
-          className={cn(
-            "tool-status",
-            ok && "ok",
-            error && "error",
-          )}
-        >
-          {running || status === "running" ? (
-            <span className="shimmer-text">{t("chat.toolRunning")}</span>
-          ) : status === "cancelled" ? (
-            <>
-              <CircleStop size={12} /> {t("chat.toolCancelled")}
-            </>
-          ) : status === "error" ? (
-            <>
-              <CircleAlert size={12} /> {t("chat.toolError")}
-            </>
-          ) : (
-            <>
-              <Check size={12} /> {t("chat.toolDone")}
-            </>
-          )}
-        </span>
-        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        {statusNode}
+        {chevron}
       </button>
       {open ? (
         <div className="tool-body">
@@ -188,7 +264,7 @@ export function ToolCard({
               <pre>{prettyJson(block.args)}</pre>
             </div>
           ) : null}
-          {block.diff ? <DiffView diff={block.diff} /> : null}
+          {block.diff ? <DiffView diff={block.diff} path={path} /> : null}
           {showResult ? (
             <>
               <div
@@ -206,7 +282,7 @@ export function ToolCard({
                   <button
                     type="button"
                     className="mini-icon-btn"
-                    onClick={copy}
+                    onClick={() => void copy()}
                     aria-label={t("common.copy")}
                   >
                     {copied ? <Check size={12} /> : <Copy size={12} />}
@@ -688,11 +764,12 @@ export function CompactionNote({
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   return (
-    <div className="tool-card">
+    <div className={cn("tool-card", open && "is-open")}>
       <button
         type="button"
         className="tool-head"
         onClick={() => setOpen((value) => !value)}
+        aria-expanded={open}
       >
         <span className="tool-icon">
           <ListTodo size={14} />
@@ -701,7 +778,9 @@ export function CompactionNote({
         <span className="tool-detail">
           {t("chat.compactedDetail", { count: messagesRemoved })}
         </span>
-        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        <span className="tool-chevron">
+          {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        </span>
       </button>
       {open ? (
         <div className="tool-body">

@@ -19,7 +19,7 @@ Flux Code is **local-first, not offline-only**: project files, chats, settings, 
 | | |
 | --- | --- |
 | **Platform** | Windows 10 and Windows 11 (x64) |
-| **Current prebuilt version** | `0.1.7` (unsigned binaries in [`release/`](release/)) |
+| **Current prebuilt version** | `0.1.8` (unsigned binaries in [`release/`](release/)) |
 | **Framework** | Tauri 2 (Rust backend, React 19 + Vite 6 + TypeScript frontend) |
 | **Local storage** | SQLite via bundled `rusqlite`, on-disk checkpoints and logs |
 | **Credentials** | Windows Credential Manager via `keyring` |
@@ -65,9 +65,10 @@ Flux Code is **local-first, not offline-only**: project files, chats, settings, 
 - **Bring your own provider.** Built-in support for OpenAI, Anthropic, Google Gemini, Groq, OpenRouter and NVIDIA, plus custom OpenAI-compatible endpoints. API keys are validated against the provider before being saved and live in Windows Credential Manager, never in SQLite or the frontend.
 - **A real coding agent.** Read, list, search, write, edit, create folders, move, delete, run PowerShell commands, stream output, manage background processes, maintain a to-do list, ask structured questions and open a browser preview.
 - **Permission controls that match risk.** Three modes — **Ask for permissions** (default), **Approve for me** and **Full access** — with inline approval cards, chat-scoped approvals and an extra confirmation for catastrophic system operations.
-- **Composer built for coding.** A two-part composer with a context strip ("This computer" / "Choose project"), searchable provider-grouped model picker, effort slider, permission and Plan controls, `@file` mentions, slash commands, attachments for capable models, context usage meter and automatic compaction.
+- **Composer built for coding.** A single rounded composer box over the feed with `+` attachments, permission and Plan controls, a model/effort trigger whose model name opens the searchable provider-grouped model picker and whose effort label opens the effort slider (with an inline `Ctrl+Shift+M` hint), context usage meter and automatic compaction. The working folder lives in the chat title menu.
 - **Review before you keep it.** Per-turn file checkpoints let you restore a turn; the Changes tab shows per-file diffs with Accept and Reject; the Terminal tab has live sessions and Stop; the Browser tab is a real Tauri child webview.
-- **Rich, readable conversation feed.** Streaming Markdown with CommonMark + GFM, KaTeX, Mermaid and sanitized HTML; grouped tool activity with preserved expansion state; shell output, diffs, errors and approval state visible even under collapsed groups. Provider reasoning traces are never shown or stored.
+- **Rich, readable conversation feed.** Right-aligned blue user bubbles with attachment pills, streaming Markdown with CommonMark + GFM, KaTeX, Mermaid and sanitized HTML, compact transparent tool rows, and expanded file-change cards for created/edited files with line numbers, syntax highlighting and Copy. Provider reasoning traces are never shown or stored.
+- **Codex-style sidebar.** A collapsible sidebar that derives **Projects** from chats with non-default working folders (chats nested under each folder) and lists remaining chats under **Recents**, with local search, hover rename/export/delete, Settings and an update dot.
 - **Native Windows experience.** Per-user NSIS installer, Start menu entry, optional desktop shortcut, WebView2 bootstrapper, uninstaller registered in Apps & features, and a default `Documents\fluxprojects` folder created only when missing.
 - **Localized interface.** English (US), Português (Brasil) and Español (España), with instant switching and English fallback.
 - **No accounts, billing, cloud sync, analytics or telemetry.** Flux Code talks only to the providers and update endpoint you configure.
@@ -106,13 +107,15 @@ Additional agent behavior:
 
 ### Chat, composer and commands
 
-The composer is anchored at the bottom of the conversation feed and has two stacked parts:
+The chat header is a seamless part of the feed (no divider): the chat title with a chevron opens the folder menu, and subtle actions on the right open `FLUX.md`, export the chat and toggle the right panel. Loaded `FLUX.md` and Full access appear as compact badges.
 
-- **Context strip** — shows the environment ("This computer") and "Choose project" (native folder picker, recent folders, the selected folder and the default `Documents\fluxprojects`). The strip is inset 12 px behind the main input box.
-- **Main input box** — placeholder "Do anything", plain `+` attach button, plain-text permission and Plan controls, combined model/effort trigger, context meter and a 28 px circular send button (blue enabled, muted blue disabled, Stop while generating). Enter sends; Shift+Enter inserts a newline.
-- **Model picker** — 254 px popover with a "Select model" header, search field, provider-grouped rows, a check on the active model, and "Connect a provider" when no models are configured. "Connect a provider" opens Settings on Providers.
-- **Effort control** — sits beside the model. Only levels supported by the selected model are offered (for example Low, Medium, High, Extra High, Max, and Minimal/None where the provider exposes them). Models without effort support show a fixed Low label and send no effort parameter. Supported models default to Medium and remember their choice per model. The 254 px effort popover has a slider with stop dots and drag/keyboard control (arrow keys, Home/End).
-- **Attachments** — file and image attachments are offered only when the selected model supports them. Images can be attached or dropped only for vision-capable models; unsupported drops show a notice.
+The composer is a single rounded box anchored at the bottom of the conversation feed:
+
+- **Working folder menu** — click the chat title in the header to open a popover with **Open folder…**, **Default project** (`Documents\fluxprojects`) and recent folders. The selected folder is checked. Each chat remembers its folder; chats in the default folder appear under Recents in the sidebar, chats in other folders are grouped under Projects.
+- **Input box** — placeholder "Work with Flux", plain `+` attach button, permission and Plan controls, combined model/effort pill, context meter and a 28 px circular send button (white with a dark arrow in dark theme, dark with a white arrow in light theme, muted while disabled, square Stop while generating). Enter sends; Shift+Enter inserts a newline.
+- **Model picker** — clicking the model name (or pressing `Ctrl+Shift+M` when the model has no effort levels) opens a 254 px popover with a "Select model" header, search field, provider-grouped rows, a check on the active model, and "Connect a provider" when no models are configured. "Connect a provider" opens Settings on Providers.
+- **Effort control** — sits beside the model. Clicking the effort label (or pressing `Ctrl+Shift+M`, or clicking the model row in the effort popover to switch back) opens the effort popover. Only levels supported by the selected model are offered (for example Low, Medium, High, Extra High, Max, and Minimal/None where the provider exposes them). Models without effort support show a fixed Low label and send no effort parameter, and `Ctrl+Shift+M` falls back to the model picker. Supported models default to Medium and remember their choice per model. The 254 px effort popover has a blue current-level title, a muted model row and a slider with stop dots and drag/keyboard control (arrow keys, Home/End). Hovering the effort label shows a "Select effort · Ctrl+Shift+M" hint.
+- **Attachments** — file and image attachments are offered only when the selected model supports them. Images can be attached or dropped only for vision-capable models; unsupported drops show a notice. Pending attachments appear as rounded pill chips above the textarea.
 - **Context meter and compaction** — shows used/available tokens with a ring; older messages are automatically summarized around 80% of the model's context window, and `/compact` summarizes on demand. Full chat history remains visible locally.
 - **`@file` mentions** — type `@` followed by a fuzzy query to attach project files; indexing is `.gitignore`-aware and skips common build/dependency folders.
 - **Slash commands** — typing `/` opens the command list with keyboard navigation. Commands: `/new`, `/model`, `/clear`, `/compact`, `/plan`, `/init`, `/settings`, `/attach`, `/export`.
@@ -123,13 +126,14 @@ The composer is anchored at the bottom of the conversation feed and has two stac
 ### Conversation feed and rendering
 
 - Streaming assistant responses update in place without reloading the chat.
-- Assistant text and compact **Level 1 activity groups** stay in chronological order. Expanding Level 1 reveals Level 2 child actions without forcing them open; each Level 2 action has its own `aria-expanded` state. Collapsing and reopening a group preserves child and Shell expansion state.
-- **Level 3 details** show shell command input, streamed stdout/stderr, exit code, status and Copy; write/edit/delete views show diffs or file content with +/- counts and Copy.
-- Errors, permission approvals and denials remain visible even when their activity group is collapsed.
+- User messages are right-aligned blue bubbles (pale blue in light theme) with attachment pills above them.
+- Assistant text streams in a single readable column. Message metadata (time, Copy, Restore files) stays hidden until the message is hovered.
+- Tool activity uses compact, transparent single-line rows with an outline icon, label, detail, +/- counts when relevant and a subtle chevron. Running, error and cancelled states stay visible; successful rows avoid extra "Done" chrome. Clicking a row expands its arguments, output and duration inside a bordered card.
+- **File-change cards** — `write_file` and `edit_file` results render as **Created file** / **Edited file** rows. When a diff or change counts are available the row opens a bordered card with the file basename, green `+N` and red `-M` counts, a Copy button and a unified diff view. The diff view parses hunks, shows line numbers, highlights syntax with highlight.js for common languages (capped for very large diffs), uses a green-tinted creation surface with a green left bar, and switches to a mixed add/delete/context palette for edits. Create/edit cards auto-open when their diff arrives unless you toggled them yourself; non-file tools keep their arguments/output inside the expanded card.
 - **No hidden chain-of-thought.** Provider reasoning content is never shown, forwarded to other providers or persisted as a trace. Providers emit timing only, which the UI uses for a restrained shimmer/status; this is disabled under reduced motion.
-- Markdown supports CommonMark + GFM, tables, KaTeX math, Mermaid diagrams and sanitized HTML (raw HTML is passed through `rehype-sanitize`; scripts and objects are blocked). Code blocks show a language label and Copy.
+- Markdown supports CommonMark + GFM, tables, KaTeX math, Mermaid diagrams and sanitized HTML (raw HTML is passed through `rehype-sanitize`; scripts and objects are blocked). Code blocks show a language label and Copy. Inline code uses a soft dark chip.
 - A **Jump to latest** control appears when the feed is scrolled away from the newest message.
-- Chat header shows the loaded `FLUX.md` indicator and context summary; user messages support copy and turn-level "Restore files".
+- Chat header shows the loaded `FLUX.md` indicator and a compact Full access badge; the title chevron opens the folder menu.
 
 ### Checkpoints, plan mode and changes
 
@@ -246,7 +250,7 @@ For example, you can ask the agent to inspect a project, find a bug, edit the re
 
 ### Run the prebuilt binaries
 
-The repository's [`release/`](release/) folder contains Windows x64 binaries for version `0.1.7`:
+The repository's [`release/`](release/) folder contains Windows x64 binaries for version `0.1.8`:
 
 | File | Purpose |
 | --- | --- |
@@ -271,11 +275,11 @@ API keys are stored in Windows Credential Manager, never in the local database o
 
 ### 2. Choose a working folder and model
 
-Pick the model from the composer's model picker. The context strip defaults to this computer and `Documents\fluxprojects`; use **Choose project** to pick another folder or a recent one.
+Pick the model from the composer's model picker. The current folder is shown in the chat title menu; use **Open folder…** to pick another folder, or choose **Default project** (`Documents\fluxprojects`) or a recent folder.
 
 ### 3. Describe the task and review actions
 
-Type in **Do anything** and press Enter. While generating, the send button becomes Stop. Keep the permission mode appropriate to the task and review approval cards before allowing changes or commands.
+Type in **Work with Flux** and press Enter. While generating, the send button becomes Stop. Keep the permission mode appropriate to the task and review approval cards before allowing changes or commands.
 
 ### Optional settings
 
@@ -289,7 +293,7 @@ Type in **Do anything** and press Enter. While generating, the send button becom
 
 - The default project root is the real Windows Documents known folder plus `fluxprojects` (`Documents\fluxprojects`, resolved through the Windows Known Folder API so OneDrive-redirected Documents works).
 - The installer and the app create `Documents\fluxprojects` only when it is missing; existing folders and contents are never emptied or rewritten. The app shows a dismissible one-time notice when it creates the folder.
-- A chat remembers its working folder. Chats without an explicit folder use `Documents\fluxprojects`. Pick another folder per chat from the composer's context strip.
+- A chat remembers its working folder. Chats without an explicit folder use `Documents\fluxprojects`. Pick another folder per chat from the chat title menu in the header. The sidebar groups chats in other folders under **Projects** (with chats nested under each folder) and lists default-folder chats under **Recents**.
 - File tools resolve paths relative to the chat's working folder. The `@file` index respects `.gitignore` rules and skips common generated/dependency directories (`node_modules`, `.git`, `target`, `dist`, `build`, `.next`, `.venv`, etc.).
 - **`FLUX.md`** in the working folder is read at the start of every turn and included in the system prompt. The chat header shows a `FLUX.md` indicator when it is loaded, and **Edit FLUX.md** (or `/init`) opens the editor modal. `FLUX.md` is never sent as a user message.
 
@@ -306,7 +310,7 @@ Type in **Do anything** and press Enter. While generating, the send button becom
 | `Ctrl+K` | Open/close the command palette |
 | `Ctrl+,` | Open Settings |
 | `Ctrl+N` | New chat |
-| `Ctrl+Shift+M` | Open the model picker |
+| `Ctrl+Shift+M` | Select effort (falls back to the model picker when the model has no effort levels) |
 | `Ctrl+B` | Toggle sidebar |
 | `Ctrl+Shift+B` | Toggle right panel |
 | `Ctrl+J` | Focus the composer |
@@ -374,7 +378,7 @@ Deleting chats in **Settings → Chats** (or Privacy & data) removes chats from 
 
 - `VERSION` stores `MAJOR.MINOR` (currently `0.1`).
 - `BUILD` is the git commit count: `git rev-list --count HEAD`.
-- The resolved version is `MAJOR.MINOR.BUILD` (the committed prebuilt binaries report `0.1.7`, build 7).
+- The resolved version is `MAJOR.MINOR.BUILD` (the committed prebuilt binaries report `0.1.8`, build 8).
 - `build.ps1` stamps the version into `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and the Rust build, plus `FLUX_COMMIT` and `FLUX_BUILD_DATE`.
 
 ### Source and updater endpoints
@@ -539,7 +543,7 @@ Current tests (42 passing locally) cover:
 - Source/updater URL resolution metadata.
 - Optional web-search provider registry and Credential Manager namespacing.
 
-The redesigned composer, model picker, effort slider and settings views were rendered in headless Edge against a temporary mock of the Tauri IPC bridge (not committed to the repository) in dark/light themes and en-US/pt-BR and compared with the reference screenshots. Real Tauri IPC/event behavior and native WebView2 font rendering still deserve a desktop smoke test on a machine with a display.
+The restyled composer, sidebar, chat feed, file-change cards, model picker, effort popover, folder menu and settings views were rendered in headless Edge against a temporary mock of the Tauri IPC bridge (not committed to the repository) in dark/light themes and en-US/pt-BR and compared with the reference screenshots. Real Tauri IPC/event behavior and native WebView2 font rendering still deserve a desktop smoke test on a machine with a display.
 
 ---
 
@@ -563,10 +567,11 @@ Flux Code/
 │  ├─ App.tsx                       # App shell, chat sessions, shortcuts, events, updater wiring
 │  ├─ components/
 │  │  ├─ Composer.tsx               # Composer, model/effort pickers, mentions, slash commands
-│  │  ├─ ChatView.tsx / Blocks.tsx  # Feed, activity groups, approvers, plan cards, FLUX.md modal
+│  │  ├─ ChatView.tsx / Blocks.tsx  # Feed, tool rows, file-change cards, approvers, plan cards, FLUX.md modal
+│  │  ├─ DiffView.tsx               # Unified-diff parser, line numbers and syntax highlighting for diffs
 │  │  ├─ Settings.tsx               # Full-screen settings, providers, web search, updates
 │  │  ├─ RightPanel.tsx             # Todo, Browser, Changes, Terminal tabs
-│  │  ├─ Sidebar.tsx                # Collapsible chat sidebar
+│  │  ├─ Sidebar.tsx                # Collapsible Projects/Recents sidebar
 │  │  ├─ BrowserPanel.tsx           # Child webview controls
 │  │  ├─ Markdown.tsx               # Markdown, KaTeX, Mermaid, sanitized HTML
 │  │  ├─ CommandPalette.tsx         # Ctrl+K palette
@@ -619,6 +624,7 @@ Flux Code/
 | Desktop shell | Tauri 2 (Rust 2021 edition, Cargo MSRV 1.77.2) |
 | Frontend | React 19, TypeScript 5.8, Vite 6, Tailwind CSS 4 |
 | Markdown / diagrams | `react-markdown`, `remark-gfm`, `remark-math`, `rehype-katex`, `rehype-highlight`, `rehype-raw`, `rehype-sanitize`, KaTeX, Mermaid |
+| Diff highlighting | `highlight.js` (`lib/common`) for syntax-highlighted unified diffs |
 | Icons / fonts | `lucide-react`, Inter Variable, JetBrains Mono Variable |
 | HTTP client | `reqwest` with `rustls-tls`; SSE parsing in Rust |
 | Local persistence | SQLite via bundled `rusqlite`; on-disk turn checkpoints and logs |
@@ -640,8 +646,8 @@ There is no Electron or Node runtime embedded; Tauri commands and events are the
 
 - Rust test suite: 42 passed, 0 failed (`cargo test --manifest-path src-tauri/Cargo.toml`).
 - Frontend: `tsc --noEmit` and `npm run build` pass; production assets are emitted to `dist/`.
-- UI preview: composer, model picker, effort slider and settings screens were rendered against a mock Tauri bridge in dark/light themes and en-US/pt-BR and checked for the intended geometry and colors.
-- Release build: `build.ps1 -SkipInstall -Unsigned` produced `release/fluxcode.exe` (11,780,096 bytes) and `release/fluxinstaller.exe` (5,906,833 bytes) for `0.1.7` (both verified MZ / ProductName `Flux Code` / FileVersion `0.1.7`) plus `release/SHA256SUMS.txt`, with no `.sig`/`latest.json` in unsigned mode.
+- UI preview: the restyled composer, sidebar, chat feed, file-change diff cards, model picker, effort popover/tooltip, folder menu and settings screens were rendered against a mock Tauri bridge in dark/light themes and en-US/pt-BR and checked for the intended geometry, colors and interactions (`Ctrl+Shift+M`, model-name click and folder menu).
+- Release build: `build.ps1 -SkipInstall -Unsigned` produced `release/fluxcode.exe` (11,788,288 bytes) and `release/fluxinstaller.exe` (5,917,545 bytes) for `0.1.8` (both verified MZ / ProductName `Flux Code` / FileVersion `0.1.8`) plus `release/SHA256SUMS.txt`, with no `.sig`/`latest.json` in unsigned mode.
 - Installer scenarios were tested in isolated temporary directories without touching real user data: fresh silent install, shortcuts, registry uninstaller metadata, Documents `fluxprojects` creation when missing, reinstall preserving existing files, default uninstall preserving `%APPDATA%\com.flux.code`, legacy 0.1.0 upgrade to the new install path, and cleanup.
 
 ### Not verified end-to-end in this environment

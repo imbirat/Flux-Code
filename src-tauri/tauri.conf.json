@@ -2,7 +2,7 @@
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Flux Code",
   "mainBinaryName": "fluxcode",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "identifier": "com.flux.code",
   "build": {
     "beforeDevCommand": "npm run dev",

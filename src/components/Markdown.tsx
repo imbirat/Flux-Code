@@ -151,7 +151,7 @@ function Mermaid({ chart, streaming }: { chart: string; streaming?: boolean }) {
 
   if (error) {
     return (
-      <div className="tool-card">
+      <div className="tool-card is-open">
         <div className="permission-head">
           <ShieldAlert size={14} />
           Mermaid
