@@ -6,6 +6,10 @@
 
 <p align="center"><strong>A local-first AI coding agent for Windows.</strong></p>
 
+> [!WARNING]
+> **Project discontinued:** Flux Code is no longer actively maintained. No further updates, new features, bug fixes, or official support are planned. The repository remains available as-is for anyone who wants to explore, use, or fork the project. Use it at your own discretion.
+
+
 Flux Code is a native Windows desktop application that pairs a React and TypeScript interface with a Rust backend built on Tauri 2. It lets you work with an AI coding agent that can inspect a project, plan work, edit files, run PowerShell commands, manage long-running processes such as development servers, browse local previews, review diffs, restore files, and ask questions when it needs input.
 
 Flux Code is **local-first, not offline-only**: project files, chats, settings, checkpoints and credentials are handled on your computer, while prompts, conversation context and any project content needed by the model are sent to the AI provider you configure.
